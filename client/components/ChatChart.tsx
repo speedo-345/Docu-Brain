@@ -5,17 +5,13 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
 } from 'recharts';
 
-interface ChartDataset {
-  label: string;
-  data: number[];
-}
+import {
+  buildPieChartData,
+  buildSeriesChartData,
+  type ChartPayload,
+} from '@/lib/chartData';
 
-export interface ChartPayload {
-  chart_type: 'bar' | 'pie' | 'line';
-  title: string;
-  labels: string[];
-  datasets: ChartDataset[];
-}
+export type { ChartPayload };
 
 const COLORS = [
   '#818cf8', '#34d399', '#f472b6', '#fbbf24', '#60a5fa',
@@ -23,22 +19,20 @@ const COLORS = [
 ];
 
 export default function ChatChart({ data }: { data: ChartPayload }) {
-  // Transform the data into Recharts format
-  const chartData = data.labels.map((label, i) => {
-    const point: any = { name: label };
-    data.datasets.forEach((ds) => {
-      point[ds.label] = ds.data[i] ?? 0;
-    });
-    return point;
-  });
+  const { rows: chartData, hasMissingValues: seriesHasMissing } = buildSeriesChartData(data);
+  const { slices: pieData, hasMissingValues: pieHasMissing } = buildPieChartData(data);
+  const hasMissingValues = data.chart_type === 'pie' ? pieHasMissing : seriesHasMissing;
 
   const renderChart = () => {
     switch (data.chart_type) {
       case 'pie': {
-        const pieData = data.labels.map((label, i) => ({
-          name: label,
-          value: data.datasets[0]?.data[i] ?? 0,
-        }));
+        if (pieData.length === 0) {
+          return (
+            <p className="text-xs text-white/50 py-6 text-center">
+              No chartable data available.
+            </p>
+          );
+        }
         return (
           <ResponsiveContainer width="100%" height={260}>
             <PieChart>
@@ -60,15 +54,15 @@ export default function ChatChart({ data }: { data: ChartPayload }) {
               </Pie>
               <Tooltip
                 contentStyle={{
-                  background: 'rgba(17,17,17,0.95)',
-                  border: '1px solid rgba(255,255,255,0.1)',
-                  borderRadius: '8px',
-                  color: '#f0f0f0',
+                  background: '#171717',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: '10px',
+                  color: '#ececec',
                   fontSize: '12px',
                 }}
               />
               <Legend
-                wrapperStyle={{ color: '#888', fontSize: '11px' }}
+                wrapperStyle={{ color: '#b4b4b4', fontSize: '11px' }}
               />
             </PieChart>
           </ResponsiveContainer>
@@ -84,14 +78,14 @@ export default function ChatChart({ data }: { data: ChartPayload }) {
               <YAxis tick={{ fill: '#888', fontSize: 11 }} axisLine={{ stroke: 'rgba(255,255,255,0.1)' }} />
               <Tooltip
                 contentStyle={{
-                  background: 'rgba(17,17,17,0.95)',
-                  border: '1px solid rgba(255,255,255,0.1)',
-                  borderRadius: '8px',
-                  color: '#f0f0f0',
+                  background: '#171717',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: '10px',
+                  color: '#ececec',
                   fontSize: '12px',
                 }}
               />
-              <Legend wrapperStyle={{ color: '#888', fontSize: '11px' }} />
+              <Legend wrapperStyle={{ color: '#b4b4b4', fontSize: '11px' }} />
               {data.datasets.map((ds, idx) => (
                 <Line
                   key={ds.label}
@@ -119,14 +113,14 @@ export default function ChatChart({ data }: { data: ChartPayload }) {
               <YAxis tick={{ fill: '#888', fontSize: 11 }} axisLine={{ stroke: 'rgba(255,255,255,0.1)' }} />
               <Tooltip
                 contentStyle={{
-                  background: 'rgba(17,17,17,0.95)',
-                  border: '1px solid rgba(255,255,255,0.1)',
-                  borderRadius: '8px',
-                  color: '#f0f0f0',
+                  background: '#171717',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  borderRadius: '10px',
+                  color: '#ececec',
                   fontSize: '12px',
                 }}
               />
-              <Legend wrapperStyle={{ color: '#888', fontSize: '11px' }} />
+              <Legend wrapperStyle={{ color: '#b4b4b4', fontSize: '11px' }} />
               {data.datasets.map((ds, idx) => (
                 <Bar
                   key={ds.label}
@@ -145,10 +139,15 @@ export default function ChatChart({ data }: { data: ChartPayload }) {
   };
 
   return (
-    <div className="w-full my-2 p-3 rounded-xl glass-glow animate-fadeInUp" style={{ minWidth: 280 }}>
-      <p className="text-xs font-semibold text-white/70 uppercase tracking-wider mb-2">
-        📊 {data.title}
+    <div className="w-full my-2.5 p-3.5 rounded-xl bg-[#2a2a2a] border border-white/10 animate-fadeInUp min-w-0">
+      <p className="text-xs font-medium text-[#ececec] tracking-wide mb-2">
+        {data.title}
       </p>
+      {hasMissingValues && (
+        <p className="text-[11px] text-amber-300/90 mb-2">
+          Missing data points are omitted rather than plotted as zero.
+        </p>
+      )}
       {renderChart()}
     </div>
   );

@@ -1,6 +1,8 @@
-from sentence_transformers import SentenceTransformer
+import math
 from app.core.config import config
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from threading import Lock
+from app.ingestion_pipeline.file_parser import PdfLimitError
 
 
 # class VectorBrain:
@@ -25,7 +27,13 @@ class VectorBrain:
     def __init__(self):
 
         print(f"[*] Loading Embedding Model: {config.EMBEDDING_MODEL}")
-        self.model= SentenceTransformer(config.EMBEDDING_MODEL)
+        if config.EMBEDDING_PROVIDER == "gemini":
+            from google import genai
+            self.model = genai.Client(api_key=config.GEMINI_API_KEY)
+        else:
+            from sentence_transformers import SentenceTransformer
+            self.model = SentenceTransformer(config.EMBEDDING_MODEL)
+        self._model_lock = Lock()
 
     def split_documents(self, documents):
         """
@@ -65,6 +73,8 @@ class VectorBrain:
                 
                 for child_text in child_splits:
                     if child_text.strip():
+                        if len(final_child_chunks) >= config.MAX_PDF_CHUNKS:
+                            raise PdfLimitError("This PDF produces too many chunks. Split it into smaller PDFs.")
                         # We store the parent text right in the child's metadata 
                         # so we don't need a separate DB for retrieval!
                         final_child_chunks.append({
@@ -79,7 +89,29 @@ class VectorBrain:
         return final_child_chunks
 
 
-    def convert_batch(self, texts: list):
-        # Encode with an optimized batch size and skip progress bars for raw speed
-        vectors = self.model.encode(texts, batch_size=128, show_progress_bar=False)
+    def convert_batch(self, texts: list, task_type="RETRIEVAL_DOCUMENT"):
+        # Query and ingestion embeddings share a single model instance.
+        with self._model_lock:
+            if config.EMBEDDING_PROVIDER == "gemini":
+                from google.genai import types
+                vectors = []
+                for start in range(0, len(texts), config.EMBEDDING_BATCH_SIZE):
+                    batch = texts[start:start + config.EMBEDDING_BATCH_SIZE]
+                    response = self.model.models.embed_content(
+                        model=config.EMBEDDING_MODEL, contents=batch,
+                        config=types.EmbedContentConfig(
+                            task_type=task_type, output_dimensionality=config.EMBEDDING_DIMENSION)
+                    )
+                    if len(response.embeddings or []) != len(batch):
+                        raise ValueError("Embedding count mismatch")
+                    for item in response.embeddings:
+                        values = item.values or []
+                        if len(values) != config.EMBEDDING_DIMENSION or not all(math.isfinite(x) for x in values):
+                            raise ValueError("Invalid cloud embedding")
+                        norm = math.sqrt(sum(x*x for x in values))
+                        if not norm:
+                            raise ValueError("Empty cloud embedding")
+                        vectors.append([x/norm for x in values])
+                return vectors
+            vectors = self.model.encode(texts, batch_size=config.EMBEDDING_BATCH_SIZE, show_progress_bar=False)
         return vectors.tolist()

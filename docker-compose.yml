@@ -1,52 +1,87 @@
-version: '3.8'
-
 services:
-  # Next.js Frontend
-  client:
-    build: 
-      context: ./client
-      dockerfile: Dockerfile
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-80}:80"
+      - "${BIND_ADDRESS:-127.0.0.1}:${HTTPS_PORT:-443}:443"
     environment:
-      - NEXT_PUBLIC_API_URL=http://server:5000/api
+      SITE_ADDRESS: ${SITE_ADDRESS:-http://localhost}
+      REVIEWER_NETWORKS: ${REVIEWER_NETWORKS:-private_ranges}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
     depends_on:
+      - client
       - server
-    networks:
-      - docubrain-net
 
-  # Express.js Backend
+  client:
+    build: ./client
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/', {signal: AbortSignal.timeout(3000)}).then(r => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
   server:
-    build:
-      context: ./server
-      dockerfile: Dockerfile
-    ports:
-      - "5000:5000"
+    build: ./server
+    restart: unless-stopped
+    stop_grace_period: 20s
     environment:
-      - PORT=5000
-      - MONGODB_URI=${MONGODB_URI}
-      - JWT_SECRET=${JWT_SECRET}
-      - PYTHON_URI=http://ai-engine:8000
+      PORT: 5000
+      MONGO_URI: ${MONGO_URI:?Set MONGO_URI}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      PYTHON_URI: http://ai-engine:8000
+      PUBLIC_DEMO_MODE: ${PUBLIC_DEMO_MODE:-false}
+      PUBLIC_DEMO_CHAT_DAILY: ${PUBLIC_DEMO_CHAT_DAILY:-12}
+      PUBLIC_DEMO_CHAT_PER_USER_DAILY: ${PUBLIC_DEMO_CHAT_PER_USER_DAILY:-4}
+      PUBLIC_DEMO_UPLOAD_DAILY: ${PUBLIC_DEMO_UPLOAD_DAILY:-4}
+      PUBLIC_DEMO_UPLOAD_PER_USER_DAILY: ${PUBLIC_DEMO_UPLOAD_PER_USER_DAILY:-2}
+      PUBLIC_DEMO_UPLOAD_TOTAL: ${PUBLIC_DEMO_UPLOAD_TOTAL:-30}
+      PUBLIC_DEMO_REGISTER_DAILY: ${PUBLIC_DEMO_REGISTER_DAILY:-8}
+      PUBLIC_DEMO_REGISTER_TOTAL: ${PUBLIC_DEMO_REGISTER_TOTAL:-100}
+    volumes:
+      - uploads:/app/uploads
     depends_on:
-      - ai-engine
-    networks:
-      - docubrain-net
+      ai-engine:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/ready', {signal: AbortSignal.timeout(5000)}).then(r => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 7s
+      retries: 3
+      start_period: 40s
 
-  # FastAPI AI Engine
   ai-engine:
-    build:
-      context: ./ai-engine
-      dockerfile: Dockerfile
-    ports:
-      - "8000:8000"
+    build: ./ai-engine
+    restart: unless-stopped
+    stop_grace_period: 30s
     environment:
-      - PINECONE_API_KEY=${PINECONE_API_KEY}
-      - PINECONE_INDEX_NAME=${PINECONE_INDEX_NAME}
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
-      - MODEL_PROVIDER=gemini
-    networks:
-      - docubrain-net
+      PINECONE_API_KEY: ${PINECONE_API_KEY:?Set PINECONE_API_KEY}
+      PINECONE_INDEX_NAME: ${PINECONE_INDEX_NAME:-docubrain-index}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      MODEL_PROVIDER: gemini
+      LEXICAL_DB_PATH: /app/lexical/index.sqlite3
+      RAG_HYBRID_ENABLED: ${RAG_HYBRID_ENABLED:-true}
+      RAG_DECOMPOSITION_ENABLED: ${RAG_DECOMPOSITION_ENABLED:-true}
+      NEO4J_URI: ${NEO4J_URI:-}
+      NEO4J_USERNAME: ${NEO4J_USERNAME:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-}
+    volumes:
+      - lexical-index:/app/lexical
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 6
+      start_period: 180s
 
-networks:
-  docubrain-net:
-    driver: bridge
+volumes:
+  lexical-index:
+  uploads:
+  caddy-data:
+  caddy-config:

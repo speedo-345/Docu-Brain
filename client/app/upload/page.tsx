@@ -4,8 +4,12 @@ import { useState } from 'react';
 import { Upload, FileText, X, Loader } from 'lucide-react';
 import Link from 'next/link';
 import { docsService } from '@/services/docsService';
+import { getUploadErrorMessage } from '@/lib/uploadError';
 import { useRouter } from 'next/navigation';
 
+
+const cloudDemo = process.env.NEXT_PUBLIC_CLOUD_DEMO === 'true';
+const maxUploadMb = cloudDemo ? 4 : 10;
 
 export default function UploadPage() {
 
@@ -14,6 +18,7 @@ export default function UploadPage() {
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
@@ -31,19 +36,23 @@ export default function UploadPage() {
     setDragActive(false);
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       setSelectedFile(e.dataTransfer.files[0]);
+      setUploadError(null);
     }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       setSelectedFile(e.target.files[0]);
+      setUploadError(null);
     }
   };
 
   const handleUpload = async () => {
     if (!selectedFile || isUploading) return;
+    if (selectedFile.size > maxUploadMb * 1024 * 1024) { setUploadError("File exceeds the upload limit."); return; }
 
     setIsUploading(true);
+    setUploadError(null);
 
     try {
       const data = await docsService.uploadDocument(selectedFile);
@@ -53,7 +62,7 @@ export default function UploadPage() {
       if (!data.docId) {
         console.error("Document Id is not found\n");
         setIsUploading(false);
-        alert("Upload failed — no document ID returned.");
+        setUploadError("Upload failed — no document ID returned.");
         return;
       }
 
@@ -62,14 +71,15 @@ export default function UploadPage() {
 
     } catch (error) {
       setIsUploading(false);
-      console.error("Upload Error:", error);
-      alert("Upload failed. Please try again.");
+      console.error("Upload failed");
+      setUploadError(getUploadErrorMessage(error));
     }
   };
 
   const clearFile = () => {
     setSelectedFile(null);
     setIsUploading(false);
+    setUploadError(null);
   };
 
   return (
@@ -77,29 +87,19 @@ export default function UploadPage() {
       {/* Background */}
       <div className="absolute inset-0 bg-background pointer-events-none" />
 
-      {/* Subtle white ambient orbs */}
-      <div
-        className="absolute top-32 right-32 w-80 h-80 rounded-full opacity-[0.04] blur-3xl animate-float pointer-events-none"
-        style={{ background: 'radial-gradient(circle, #ffffff 0%, transparent 70%)' }}
-      />
-      <div
-        className="absolute bottom-32 left-32 w-96 h-96 rounded-full opacity-[0.03] blur-3xl animate-float pointer-events-none"
-        style={{ background: 'radial-gradient(circle, #ffffff 0%, transparent 70%)', animationDelay: '1.5s' }}
-      />
-
       {/* Header */}
-      <div className="relative z-20 w-full max-w-2xl mb-12 flex items-center justify-between">
+      <div className="relative z-20 w-full max-w-2xl mb-10 flex items-center justify-between gap-4">
         <Link
           href="/"
-          className="flex items-center gap-2 text-foreground-secondary hover:text-foreground transition-colors px-4 py-2 rounded-lg hover:glass"
+          className="flex items-center gap-1.5 text-sm text-foreground-secondary hover:text-foreground transition-colors px-3 py-2 rounded-lg hover:bg-[#2f2f2f]"
         >
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
           </svg>
           <span>Back</span>
         </Link>
-        <h1 className="text-2xl font-bold text-white">Upload Document</h1>
-        <div className="w-20" />
+        <h1 className="text-xl font-semibold text-foreground">Upload PDF</h1>
+        <Link href="/rooms" className="rounded-lg px-3 py-2 text-sm text-foreground-secondary hover:text-foreground hover:bg-[#2f2f2f] transition-colors">Rooms</Link>
       </div>
 
       {/* Main Content */}
@@ -132,9 +132,9 @@ export default function UploadPage() {
 
               {/* Text */}
               <div className="text-center">
-                <h2 className="text-2xl font-bold text-foreground mb-2">Drop your document here</h2>
-                <p className="text-foreground-secondary mb-2">or click to browse from your computer</p>
-                <p className="text-xs text-foreground-tertiary">Supported: PDF, DOCX, TXT</p>
+                <h2 className="text-xl font-semibold text-foreground mb-1.5">Drop your document here</h2>
+                <p className="text-sm text-foreground-secondary mb-1">or browse from your computer</p>
+                <p className="text-xs text-foreground-tertiary">PDF, DOCX, TXT, PPTX · up to {maxUploadMb} MB (no OCR)</p>
               </div>
 
               {/* File Input */}
@@ -143,11 +143,11 @@ export default function UploadPage() {
                 id="file-input"
                 className="hidden"
                 onChange={handleFileChange}
-                accept=".pdf,.docx,.txt"
+                accept=".pdf,.docx,.txt,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,application/vnd.openxmlformats-officedocument.presentationml.presentation"
               />
               <label
                 htmlFor="file-input"
-                className="px-8 py-3 rounded-lg font-semibold bg-white text-black hover:bg-white/90 hover:shadow-lg hover:shadow-white/10 transition-all duration-200 hover:scale-[1.02] cursor-pointer"
+                className="px-6 py-2.5 rounded-full text-sm font-medium bg-[#ececec] text-[#171717] hover:bg-white transition-colors duration-150 cursor-pointer"
               >
                 Choose File
               </label>
@@ -172,15 +172,25 @@ export default function UploadPage() {
 
               {!isUploading && (
                 <button
+                  type="button"
                   onClick={clearFile}
-                  className="p-2 hover:glass rounded-lg text-foreground-secondary hover:text-foreground transition-all"
+                  aria-label="Remove selected file"
+                  className="p-2 hover:bg-[#3a3a3a] rounded-lg text-foreground-secondary hover:text-foreground transition-colors"
                 >
-                  <X size={20} />
+                  <X size={18} />
                 </button>
               )}
             </div>
 
             {/* Action Buttons */}
+            {uploadError && (
+              <div
+                role="alert"
+                className="bg-red-500/10 border border-red-500/50 text-red-400 text-sm p-3 rounded-lg"
+              >
+                {uploadError}
+              </div>
+            )}
             {!isUploading ? (
               <div className="flex gap-4">
                 <button
@@ -201,27 +211,26 @@ export default function UploadPage() {
                 <Loader size={20} className="text-white flex-shrink-0 animate-spin" />
                 <div>
                   <p className="text-sm font-semibold text-white">Uploading your document...</p>
-                  <p className="text-xs text-foreground-secondary">You'll be redirected to the viewer shortly</p>
+                  <p className="text-xs text-foreground-secondary">You&apos;ll be redirected to the viewer shortly</p>
                 </div>
               </div>
             )}
           </div>
         )}
 
-        {/* Info Cards */}
-        <div className="mt-12 grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Info Cards */}
+        <div className="mt-8 grid grid-cols-1 md:grid-cols-3 gap-3">
           {[
-            { icon: '📄', title: 'Multi-Format Support', description: 'PDF, Word, Text, and image documents' },
-            { icon: '⚡', title: 'Fast Processing', description: 'Quick analysis and extraction' },
-            { icon: '🔒', title: 'Secure Upload', description: 'Your documents are kept private' },
+            { title: 'Text-Based PDFs', description: `Up to ${maxUploadMb} MB, ${cloudDemo ? 200 : 500} pages, with selectable text` },
+            { title: 'Cited Answers', description: 'Jump directly to source pages from every reply' },
+            { title: 'Private Library', description: 'Documents and chats stay scoped to your account' },
           ].map((card, i) => (
             <div
               key={i}
-              className="glass-glow p-4 rounded-xl text-center hover:scale-105 transition-transform duration-200 animate-fadeInUp"
-              style={{ animationDelay: `${(i + 1) * 100}ms` }}
+              className="bg-[#171717] border border-white/10 p-4 rounded-xl animate-fadeInUp"
+              style={{ animationDelay: `${(i + 1) * 50}ms` }}
             >
-              <div className="text-3xl mb-3">{card.icon}</div>
-              <h3 className="font-semibold text-foreground mb-1">{card.title}</h3>
+              <h3 className="text-sm font-medium text-foreground mb-1">{card.title}</h3>
               <p className="text-xs text-foreground-secondary">{card.description}</p>
             </div>
           ))}

@@ -1,18 +1,9 @@
-FROM node:18-alpine
-
+FROM node:24-bookworm-slim
 WORKDIR /app
-
-# Install dependencies first (caching)
 COPY package*.json ./
-RUN npm install
-
-# Copy application code
+RUN npm ci
 COPY . .
-
-# Build the Next.js app
-RUN npm run build
-
+RUN npm run build && npm prune --omit=dev
+ENV NODE_ENV=production
 EXPOSE 3000
-
-# Start production server
 CMD ["npm", "start"]

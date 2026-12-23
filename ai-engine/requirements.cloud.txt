@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+python-dotenv
+pinecone
+python-multipart
+langchain-core
+langchain-text-splitters
+pymupdf
+neo4j
+google-genai
+requests
+numpy
+pymongo>=4.10,<5
+dnspython>=2.6,<3

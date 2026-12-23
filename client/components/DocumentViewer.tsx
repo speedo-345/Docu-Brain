@@ -1,260 +1,338 @@
 'use client';
 
 import { X, Download, FileText, Loader2 } from 'lucide-react';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore, useCallback, type ReactNode } from 'react';
 import { Document, Page, pdfjs } from 'react-pdf';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { DEFAULT_PDF_PAGE_LAYOUT, findPdfPageAtOffset, getPdfPageLayout, getPdfPageWindow, type PdfPageLayout } from '@/lib/pdfViewport';
+import { loadSharedPdf } from '@/lib/sharedDocument';
+import { docsService } from '@/services/docsService';
+import 'react-pdf/dist/Page/AnnotationLayer.css';
+import 'react-pdf/dist/Page/TextLayer.css';
 
-//1.COnfigyure the WOrker(Required for react-pdf to work)
-// Wrap the worker config so it ONLY runs in the browser, preventing server crashes.
-//We use the version matching the installed packages
-if (typeof window !== 'undefined') {
-  pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+  'pdfjs-dist/build/pdf.worker.min.mjs',
+  import.meta.url
+).toString();
+
+function subscribeNoop() {
+  return () => {};
 }
 
-//import default styles for text selection overlay
-import 'react-pdf/dist/Page/AnnotationLayer.css';
-import 'react-pdf/dist/Page/TextLayer.css'
-import { Input } from './ui/input';
-
-interface DocumentViewerProps {
+type DocumentViewerProps = (
+  | { docId: string; shareToken?: never }
+  | { docId?: never; shareToken: string }
+) & {
+  actions?: ReactNode;
   documentName?: string;
   displayName?: string;
   onClose?: () => void;
-  highlightPage?: number,
+  citation: { page: number } | null;
+};
+
+export default function DocumentViewer(props: DocumentViewerProps) {
+  const fileKey = props.shareToken ? 'share:' + props.shareToken : 'doc:' + props.docId;
+  return <DocumentViewerContent key={fileKey} {...props} />;
 }
 
-export default function DocumentViewer({ documentName, displayName, onClose, highlightPage }: DocumentViewerProps) {
-
-
+function DocumentViewerContent({ docId, shareToken, actions, documentName, displayName, onClose, citation }: DocumentViewerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const pageListRef = useRef<HTMLDivElement>(null);
+  const scrollFrame = useRef<number | null>(null);
+  const currentPageRef = useRef(1);
+  const jumpTarget = useRef<number | null>(null);
+  const scrollAnchor = useRef<{ page: number; top: number; scrollTop: number } | null>(null);
 
-  const extension = documentName?.split('.').pop()?.toLowerCase() || '';
-
-  useEffect(() => {
-    if (containerRef.current) {
-      containerRef.current.scrollTop = 0;
-    }
-    // Reset state for new document
-    setLoading(true);
-    setError(null);
-    setNumPages(null);
-  }, [documentName]);
-
-  useEffect(()=>{
-    if (highlightPage) {
-      const pageElement=document.getElementById(`page_${highlightPage}`);
-      if (pageElement) {
-        pageElement.scrollIntoView({behavior:'smooth', block:'start'});
-        pageElement.classList.add('ring-4', 'ring-blue-500');
-        setTimeout(()=>pageElement.classList.remove('ring-4', 'ring-blue-500'), 2000);
-      }
-    }
-  }, [highlightPage]);
-
-
-  const [loading, setLoading] = useState(true);
+  const [fileUrl, setFileUrl] = useState<string>();
+  const [pdfDocument, setPdfDocument] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [numPages, setNumPages] = useState<number | null>(null);
+  const [pageLayouts, setPageLayouts] = useState<Record<number, PdfPageLayout | null>>({});
   const [inputPage, setInputPage] = useState<number | null>(null);
-  const [currentPage, setCurrentPage] = useState<number | null>(null);
-
-  const [isMounted, setIsMounted] = useState(false);
+  const [currentPage, setCurrentPage] = useState(1);
+  const isMounted = useSyncExternalStore(subscribeNoop, () => true, () => false);
+  const loading = !pdfDocument && !error;
+  const numPages = pdfDocument?.numPages ?? 0;
+  const { first, last } = getPdfPageWindow(numPages, currentPage);
 
   useEffect(() => {
-    setIsMounted(true);
-  }, []);
-  useEffect(() => {
-
-    if (loading || !numPages || !containerRef.current) return;
-    //continaerRef is a way to directly access a DOM element without triggering a re-render. Heree it is attached to main content wrapper to knwo which element is doing the scrolling
-    //without the intersectionobsever wont know which window to monitor
-
-
-    const observer = new IntersectionObserver(//IntersectionObserver is the intelligence of viewer. sdetects when a specific page leave or enter the visibe area of the screen
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            const pageId = entry.target.id;
-            const pageNum = parseInt(pageId.split('_')[1]);
-            setCurrentPage(pageNum);
-            // setInputPage(pageNum);
-          }
-        })
-      },
-      {
-        root: containerRef.current,
-        threshold: 0.5,
+    const request = new AbortController();
+    let objectUrl: string | undefined;
+    const pdfRequest = shareToken
+      ? loadSharedPdf(shareToken, request.signal)
+      : docsService.getDocumentFile(docId!, request.signal);
+    pdfRequest.then(pdf => {
+      if (request.signal.aborted) return;
+      objectUrl = URL.createObjectURL(pdf);
+      setFileUrl(objectUrl);
+    }).catch(() => {
+      if (!request.signal.aborted) {
+        setError(shareToken ? 'Could not open the shared PDF. The link may have expired.' : 'Could not open this PDF. Check that you are signed in.');
       }
-    );
-    const timer = setTimeout(() => {
-      const pages = document.querySelectorAll('[id^="page_"]');//'[id^="page_"] this is css way of searching all the ids starting with page_
-      pages.forEach((page) => observer.observe(page));
-    }, 500);
-
+    });
     return () => {
-      observer.disconnect();
-      clearTimeout(timer);
+      request.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
+  }, [docId, shareToken]);
 
-  }, [numPages, loading]);
+  const getPageElement = useCallback((page: number) =>
+    pageListRef.current?.children.item(page - 1) as HTMLElement | null | undefined, []);
 
-  if (!isMounted) return null;
-  if (!documentName) return null;
-  if (extension !== 'pdf') return null;
+  const jumpToPage = useCallback((page: number) => {
+    const pageCount = pageListRef.current?.children.length ?? 0;
+    if (!Number.isInteger(page) || page < 1 || page > pageCount) return;
+    const root = containerRef.current;
+    const element = getPageElement(page);
+    if (!root || !element) return;
+    jumpTarget.current = page;
+    currentPageRef.current = page;
+    setCurrentPage(page);
+    // Jump directly to the placeholder, even if the actual page is not mounted yet.
+    root.scrollTop += element.getBoundingClientRect().top - root.getBoundingClientRect().top;
+  }, [getPageElement]);
 
+  const handleScroll = useCallback(() => {
+    if (!numPages || scrollFrame.current !== null) return;
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = null;
+      const root = containerRef.current;
+      if (!root || !pageListRef.current) return;
+      const rootRect = root.getBoundingClientRect();
+      if (jumpTarget.current !== null) {
+        const target = getPageElement(jumpTarget.current)?.getBoundingClientRect();
+        if (target && target.bottom > rootRect.top && target.top < rootRect.bottom) return;
+        jumpTarget.current = null;
+      }
+      const offset = rootRect.top + Math.min(root.clientHeight / 3, 240);
+      const page = findPdfPageAtOffset(numPages, offset, index =>
+        getPageElement(index)?.getBoundingClientRect().bottom ?? Infinity
+      );
+      currentPageRef.current = page;
+      setCurrentPage(page);
+    });
+  }, [numPages, getPageElement]);
 
+  useEffect(() => () => {
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+  }, []);
 
-
-
-  const fileUrl = `http://localhost:5000/uploads/${documentName}`;
-
-  const handlePageJump = (pageNumber: number) => {
-
-    let pageElement = document.getElementById(`page_${pageNumber}`);
-
-    if (pageElement) {
-      pageElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else {
-      console.warn(`Page ${pageNumber} not found`);
+  // Only retrieve dimensions for the small render window. The other pages
+  // remain inexpensive placeholders, so far-away citation jumps still work.
+  useEffect(() => {
+    if (!pdfDocument) return;
+    const missing: number[] = [];
+    for (let page = first; page <= last; page++) {
+      if (!(page in pageLayouts)) missing.push(page);
     }
-
-
-  };
-
-  function onDocumentLoadSuccess({ numPages }: { numPages: number }) {
-    setNumPages(numPages);
-    setLoading(false);
-
-    if (containerRef.current) {
-      setTimeout(() => {
-        containerRef.current!.scrollTop = 0;
-      }, 100);
+    if (!missing.length) return;
+    let cancelled = false;
+    async function measurePages() {
+      const layouts = await Promise.all(missing.map(async page => {
+        try {
+          const proxy = await pdfDocument!.getPage(page);
+          const viewport = proxy.getViewport({ scale: 1 });
+          return [page, getPdfPageLayout(viewport.width, viewport.height, window.devicePixelRatio)] as const;
+        } catch {
+          return [page, null] as const;
+        }
+      }));
+      if (cancelled) return;
+      const root = containerRef.current;
+      const anchor = getPageElement(currentPageRef.current);
+      if (root && anchor) {
+        scrollAnchor.current = {
+          page: currentPageRef.current,
+          top: anchor.getBoundingClientRect().top - root.getBoundingClientRect().top,
+          scrollTop: root.scrollTop,
+        };
+      }
+      setPageLayouts(previous => ({ ...previous, ...Object.fromEntries(layouts) }));
     }
-  }
+    void measurePages();
+    return () => { cancelled = true; };
+  }, [pdfDocument, first, last, pageLayouts, getPageElement]);
 
-  function onDocumentLoadError(err: Error) {
-    console.error("PDF Load Error: ", err);
-    setError("Failed to Load Error: ");
-    setLoading(false);
-  }
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    const anchor = scrollAnchor.current;
+    scrollAnchor.current = null;
+    if (!root || !anchor || Math.abs(root.scrollTop - anchor.scrollTop) > 1) return;
+    const element = getPageElement(anchor.page);
+    if (element) {
+      root.scrollTop += element.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.top;
+    }
+  }, [pageLayouts, getPageElement]);
+
+  useEffect(() => {
+    if (!citation || !numPages) return;
+    let highlighted: HTMLElement | null | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      jumpToPage(citation.page);
+      highlighted = getPageElement(citation.page);
+      highlighted?.classList.add('ring-4', 'ring-blue-500');
+      timer = setTimeout(() => highlighted?.classList.remove('ring-4', 'ring-blue-500'), 2000);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      highlighted?.classList.remove('ring-4', 'ring-blue-500');
+    };
+  }, [citation, numPages, jumpToPage, getPageElement]);
+
+  if (!isMounted || !documentName) return null;
 
   return (
-    <div className="flex-1 flex flex-col bg-[#0f0f0f] h-full border-l border-white/10">
+    <div className="flex-1 flex flex-col bg-[#212121] h-full min-w-0">
 
       {/* --- Header --- */}
-      <div className="glass-dark border-b px-6 py-4 flex items-center justify-between z-20 border-white/10 shrink-0">
-        <div className="flex items-center gap-4">
-          <div className="p-2 bg-white/5 rounded-lg border border-white/10">
-            <FileText size={18} className="text-blue-400" />
+      <div className="bg-[#171717] border-b px-4 py-2.5 flex items-center justify-between gap-3 z-20 border-white/10 shrink-0 flex-wrap">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2 bg-[#2f2f2f] rounded-lg border border-white/10 shrink-0">
+            <FileText size={16} className="text-[#ececec]" />
           </div>
-          <div>
-            <h2 className="text-sm font-semibold text-white truncate max-w-xs">{displayName || documentName}</h2>
-            <p className="text-xs text-gray-400 uppercase tracking-widest">{extension} Document</p>
+          <div className="min-w-0">
+            <h2 className="text-sm font-medium text-[#ececec] truncate max-w-[16rem] sm:max-w-xs">{displayName || documentName}</h2>
+            <p className="text-[11px] text-[#8e8e8e] uppercase tracking-wider">PDF Document</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 shrink-0">
 
-          <div className="flex items-center gap-2 bg-white/5 rounded-md px-2 py-1 border border-white/10">
-            <span className="text-xs text-gray-400">{currentPage}</span>
+          <div className="flex items-center gap-1.5 bg-[#2f2f2f] rounded-lg px-2 py-1 border border-white/10">
+            <span className="text-xs text-[#b4b4b4]">{numPages ? currentPage : '--'}</span>
             <input
               value={inputPage ?? ''}
               type="number"
               min="1"
               max={numPages || 1}
-              className="w-12 bg-transparent text-white text-center text-sm focus:outline-none appearance-none"
+              aria-label="Jump to PDF page"
+              className="w-11 bg-transparent text-[#ececec] text-center text-sm focus:outline-none appearance-none"
               onChange={(e) => {
-                // Allow user to clear input to type
                 const val = e.target.value;
-                // Handle empty deletion
                 if (val === '') {
                   setInputPage(null);
                 } else {
-                  setInputPage(parseInt(val));
+                  setInputPage(Number(val));
                 }
-
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  // Only jump if it's a valid number
-                  if (typeof inputPage === 'number') {
-                    handlePageJump(inputPage);
-                  }
+                if (e.key === 'Enter' && typeof inputPage === 'number') {
+                  jumpToPage(inputPage);
                 }
               }}
             />
-            <span className="text-xs text-gray-500">/ {numPages || '--'}</span>
+            <span className="text-xs text-[#8e8e8e]">/ {numPages || '--'}</span>
           </div>
 
-
-          <a href={fileUrl} download className="p-2 hover:bg-white/10 rounded-lg text-gray-400 hover:text-white transition-all">
-            <Download size={18} />
-          </a>
+          {actions}
+          {fileUrl && (
+            <a
+              href={fileUrl}
+              download={displayName || documentName}
+              aria-label="Download PDF"
+              title="Download PDF"
+              className="p-2 hover:bg-[#2f2f2f] rounded-lg text-[#b4b4b4] hover:text-[#ececec] transition-colors"
+            >
+              <Download size={16} />
+            </a>
+          )}
           {onClose && (
-            <button onClick={onClose} className="p-2 hover:bg-red-500/20 rounded-lg text-gray-400 hover:text-red-400 transition-all">
-              <X size={18} />
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close document viewer"
+              title="Close viewer"
+              className="p-2 hover:bg-red-500/15 rounded-lg text-[#b4b4b4] hover:text-red-400 transition-colors"
+            >
+              <X size={16} />
             </button>
           )}
         </div>
       </div>
 
       {/* --- Main Content Wrapper (Critical for Layout) --- */}
-      <div className="flex-1 relative w-full overflow-y-auto min-h-0 bg-[#141414] flex flex-col items-center justify-start py-6"
-        ref={containerRef}>
-
+      <div
+        className="flex-1 relative w-full overflow-auto min-h-0 bg-[#212121] flex flex-col items-start justify-start py-6 scrollbar-hide"
+        ref={containerRef}
+        onScroll={handleScroll}
+        style={{ overflowAnchor: 'none' }}
+      >
         {/* Loading Spinner */}
         {loading && !error && (
-          <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#0f0f0f]">
-            <Loader2 className="animate-spin text-blue-500 mb-2" size={40} />
-            <p className="text-gray-400 text-sm">Loading Document...</p>
+          <div role="status" className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#212121]">
+            <Loader2 className="animate-spin text-[#10a37f] mb-2" size={32} />
+            <p className="text-[#b4b4b4] text-sm">Loading document...</p>
           </div>
         )}
 
         {/* Error Message */}
         {error ? (
-          <div className="text-center text-red-400">
-            <p>{error}</p>
-            <a href={fileUrl} className="mt-4 inline-block px-4 py-2 bg-white/10 rounded hover:bg-white/20 text-white text-sm">
-              Download File
-            </a>
+          <div role="alert" className="m-auto p-6 text-center text-red-300">
+            <p className="text-sm">{error}</p>
+            {fileUrl && (
+              <a
+                href={fileUrl}
+                download={displayName || documentName}
+                className="mt-4 inline-block px-4 py-2 bg-[#2f2f2f] border border-white/10 rounded-full hover:bg-[#3a3a3a] text-[#ececec] text-sm transition-colors"
+              >
+                Download File
+              </a>
+            )}
           </div>
-        ) : (
+        ) : fileUrl && (
           <Document
             file={fileUrl}
-            onLoadSuccess={onDocumentLoadSuccess}
-            onLoadError={onDocumentLoadError}
+            onLoadSuccess={setPdfDocument}
+            onLoadError={() => setError('Could not render this PDF.')}
+            onItemClick={({ pageNumber }) => jumpToPage(pageNumber)}
             loading={null}
-            className='flex flex-col gap-4'
+            className="mx-auto shrink-0"
           >
-            {/*To render all the pages we will be creating a array of pages and map it */}
-            {numPages && Array.from(new Array(numPages), (el, index) => (
-              <div key={`page_${index + 1}`} id={`page_${index + 1}`} className="shadow-lg relative">
-                <Page
-                  pageNumber={index + 1}
-
-
-                  renderTextLayer={true} // Allows selecting text
-                  renderAnnotationLayer={true} // Links
-                  scale={1.2} // Zoom level (Fixed for now)
-                  className="bg-white"
-                />
-
-                {/* Page Number Indicator */}
-                <div className="absolute -right-12 top-0 text-xs text-gray-400">
-                  {index + 1}
-                </div>
-              </div>
-            ))}
-
+            <div ref={pageListRef} className="flex flex-col items-center gap-4">
+              {Array.from({ length: numPages }, (_, index) => {
+                const page = index + 1;
+                const measured = pageLayouts[page];
+                const layout = measured ?? DEFAULT_PDF_PAGE_LAYOUT;
+                const inWindow = page >= first && page <= last;
+                return (
+                  <div
+                    key={page}
+                    id={`page_${page}`}
+                    data-pdf-page={page}
+                    className="shadow-lg relative shrink-0 flex justify-center items-center bg-white"
+                    style={{ width: layout.width, height: layout.height }}
+                  >
+                    {inWindow && measured ? (
+                      <Page
+                        pageNumber={page}
+                        scale={layout.scale}
+                        devicePixelRatio={layout.devicePixelRatio}
+                        renderTextLayer
+                        renderAnnotationLayer
+                        loading={<span className="text-sm text-gray-500">Loading page {page}…</span>}
+                        className="bg-white"
+                      />
+                    ) : (
+                      <span className="text-sm text-gray-500">
+                        {measured === null ? `Could not render page ${page}` : inWindow ? `Loading page ${page}…` : `Page ${page}`}
+                      </span>
+                    )}
+                    <div className="absolute -right-10 top-0 text-xs text-[#8e8e8e] pointer-events-none">
+                      {page}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </Document>
-
         )}
       </div>
 
       {/* --- Footer Controls --- */}
-      <div className="glass-dark border-t border-white/10 px-6 py-3 flex items-center justify-center shrink-0">
-        <span className="text-[10px] text-gray-600 font-mono uppercase tracking-widest">
-          {extension} Rendering • DocuBrain Engine
+      <div className="bg-[#171717] border-t border-white/10 px-6 py-2 flex items-center justify-center shrink-0">
+        <span className="text-[11px] text-[#8e8e8e] tracking-wide">
+          {numPages ? `${numPages} ${numPages === 1 ? 'page' : 'pages'}` : 'DocuBrain PDF Viewer'}
         </span>
       </div>
     </div>

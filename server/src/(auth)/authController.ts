@@ -2,22 +2,37 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { Request, Response } from 'express';
 import User from '../models/User';
+import { logFailure } from '../middleware/requestTrace';
 
+
+function validCredentials(email: unknown, password: unknown): boolean {
+    return typeof email === 'string' && email.trim().length > 0 &&
+        typeof password === 'string' && password.length > 0;
+}
 
 export const Register=async (req: Request, res: Response): Promise<void> => {
     try {
 
-        const { username, email, password } = req.body;
+        const { username, email, password } = req.body ?? {};
 
-        if (!username || !email || !password) {
+        if (typeof username !== 'string' || !username.trim() || !validCredentials(email, password)) {
             res.status(400).json({ error: "please fill all the fields" });
             return;
         }
 
-        const userExists = await User.findOne({email });
+        const normalizedUsername = username.trim();
+        const normalizedEmail = email.trim().toLowerCase();
+
+        const userExists = await User.findOne({
+            $or: [{ email: normalizedEmail }, { username: normalizedUsername }]
+        });
 
         if (userExists) {
-            res.status(400).json({ error: "User already exists" });
+            res.status(409).json({
+                error: userExists.email === normalizedEmail
+                    ? "Email is already registered."
+                    : "Username is already taken."
+            });
             return;
         }
 
@@ -26,8 +41,8 @@ export const Register=async (req: Request, res: Response): Promise<void> => {
         const hashedPassword = await bcrypt.hash(password, salt);
 
         const newUser = await User.create({
-            username,
-            email,
+            username: normalizedUsername,
+            email: normalizedEmail,
             password: hashedPassword
         });
 
@@ -51,7 +66,20 @@ export const Register=async (req: Request, res: Response): Promise<void> => {
 
 
     } catch (error: any) {
-        console.error(error);
+        if (error?.code === 11000) {
+            const keyPattern = error.keyPattern ?? {};
+            const keyValue = error.keyValue ?? {};
+            const duplicateEmail = 'email' in keyPattern || 'email' in keyValue;
+            const duplicateUsername = 'username' in keyPattern || 'username' in keyValue;
+            const message = duplicateEmail && !duplicateUsername
+                ? 'Email is already registered.'
+                : duplicateUsername && !duplicateEmail
+                    ? 'Username is already taken.'
+                    : 'User already exists.';
+            res.status(409).json({ error: message });
+            return;
+        }
+        logFailure('registration_failed');
         res.status(500).json({ error: "Server Error" });
     }
 
@@ -59,9 +87,14 @@ export const Register=async (req: Request, res: Response): Promise<void> => {
 
 export const Login=async(req: Request, res: Response):Promise<void>=>{
     try{
-        const {email, password}=req.body;
+        const {email, password}=req.body ?? {};
 
-        const user= await User.findOne({email});
+        if (!validCredentials(email, password)) {
+            res.status(400).json({ error: "Invalid credentials" });
+            return;
+        }
+
+        const user= await User.findOne({email: email.trim().toLowerCase()});
 
         if(user && (await bcrypt.compare(password, user.password))){
             const token= jwt.sign(
@@ -80,6 +113,7 @@ export const Login=async(req: Request, res: Response):Promise<void>=>{
             res.status(400).json({ error: "Invalid credentials" });
         }
     }catch (error) {
+        logFailure('login_failed');
         res.status(500).json({ error: "Server Error" });
     }
 };

@@ -30,7 +30,9 @@ export const authService={
     logout: ()=>{
         localStorage.removeItem('token');
         localStorage.removeItem('user');
-        window.location.href='/login';
+        // Intentional full page reload to reset client-side session state.
+        // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+        window.location.href='/';
     },
 
     isAuthenticated:()=>{

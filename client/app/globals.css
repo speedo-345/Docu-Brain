@@ -2,147 +2,157 @@
 @import 'tw-animate-css';
 
 @theme {
-  /* Monochromatic dark theme tokens */
-  --color-background: #080808;
-  --color-background-secondary: #111111;
-  --color-foreground: #f0f0f0;
-  --color-foreground-secondary: #888888;
-  --color-foreground-tertiary: #555555;
+  /* ChatGPT-inspired neutral dark charcoal tokens */
+  --color-background: #212121;
+  --color-background-secondary: #171717;
+  --color-surface: #2f2f2f;
+  --color-surface-hover: #3a3a3a;
+  --color-foreground: #ececec;
+  --color-foreground-secondary: #b4b4b4;
+  --color-foreground-tertiary: #8e8e8e;
 
   /* Shadcn UI compatible tokens */
-  --color-card: #111111;
-  --color-card-foreground: #f0f0f0;
-  --color-primary: #ffffff;
-  --color-primary-foreground: #000000;
-  --color-secondary: #1e1e1e;
-  --color-secondary-foreground: #f0f0f0;
-  --color-muted: #555555;
-  --color-muted-foreground: #888888;
-  --color-accent: #ffffff;
-  --color-accent-foreground: #000000;
-  --color-destructive: #ff4444;
-  --color-destructive-foreground: #f0f0f0;
-  --color-border: rgba(255, 255, 255, 0.08);
-  --color-input: rgba(255, 255, 255, 0.04);
-  --color-ring: rgba(255, 255, 255, 0.4);
+  --color-card: #2a2a2a;
+  --color-card-foreground: #ececec;
+  --color-popover: #2f2f2f;
+  --color-popover-foreground: #ececec;
+  --color-primary: #ececec;
+  --color-primary-foreground: #171717;
+  --color-secondary: #2f2f2f;
+  --color-secondary-foreground: #ececec;
+  --color-muted: #2f2f2f;
+  --color-muted-foreground: #b4b4b4;
+  --color-accent: #2f2f2f;
+  --color-accent-foreground: #ececec;
+  --color-brand: #10a37f;
+  --color-destructive: #ef4444;
+  --color-destructive-foreground: #ececec;
+  --color-border: rgba(255, 255, 255, 0.1);
+  --color-input: rgba(255, 255, 255, 0.08);
+  --color-ring: rgba(255, 255, 255, 0.35);
 
-  --radius-xl: 0.5rem;
+  --radius-xl: 0.75rem;
 }
 
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --background: #080808;
-  --background-secondary: #111111;
-  --foreground: #f0f0f0;
-  --foreground-secondary: #888888;
-  --foreground-tertiary: #555555;
+  --background: #212121;
+  --background-secondary: #171717;
+  --foreground: #ececec;
+  --foreground-secondary: #b4b4b4;
+  --foreground-tertiary: #8e8e8e;
 
-  /* Glass Colors */
-  --glass-light: rgba(255, 255, 255, 0.05);
+  /* Clean charcoal surface aliases (backward-compatible with existing utility classes) */
+  --glass-light: #2a2a2a;
   --glass-border: rgba(255, 255, 255, 0.1);
-  --glass-dark: rgba(0, 0, 0, 0.4);
+  --glass-dark: #171717;
 
-  /* Required for the @apply border-border fix */
-  --border: rgba(255, 255, 255, 0.08);
-  --ring: rgba(255, 255, 255, 0.4);
+  /* Required for border utilities */
+  --border: rgba(255, 255, 255, 0.1);
+  --ring: rgba(255, 255, 255, 0.35);
 }
 
-/* Glassmorphism Utilities */
+/* Flat ChatGPT-inspired surface utilities (kept class names for compatibility) */
 .glass {
-  backdrop-filter: blur(20px);
   background-color: var(--glass-light);
   border: 1px solid var(--glass-border);
 }
 
 .glass-dark {
-  backdrop-filter: blur(20px);
   background-color: var(--glass-dark);
   border: 1px solid var(--glass-border);
 }
 
-/* Unified white-glow glass — replaces glass-glow, glass-glow-purple, glass-glow-pink */
 .glass-glow {
-  backdrop-filter: blur(20px);
-  background-color: var(--glass-light);
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 8px 32px -8px rgba(255, 255, 255, 0.06);
+  background-color: #2f2f2f;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
 }
 
-/* Kept for backward-compat — alias to white glow */
-.glass-glow-purple {
-  backdrop-filter: blur(20px);
-  background-color: var(--glass-light);
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 8px 32px -8px rgba(255, 255, 255, 0.06);
-}
-
+.glass-glow-purple,
 .glass-glow-pink {
-  backdrop-filter: blur(20px);
-  background-color: var(--glass-light);
-  border: 1px solid var(--glass-border);
-  box-shadow: 0 8px 32px -8px rgba(255, 255, 255, 0.06);
+  background-color: #2f2f2f;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
 }
 
-/* White text — replaces chromatic gradient-text */
 .gradient-text {
-  color: #ffffff;
-  font-weight: 700;
+  color: #ececec;
+  font-weight: 600;
 }
 
-/* Smooth Scrolling */
 html {
   scroll-behavior: smooth;
+  color-scheme: dark;
 }
 
 /* Animations */
 @keyframes fadeInUp {
-  from { opacity: 0; transform: translateY(20px); }
+  from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes float {
   0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-10px); }
+  50% { transform: translateY(-6px); }
 }
 
 @keyframes glowPulse {
-  0%, 100% { box-shadow: 0 0 20px rgba(255, 255, 255, 0.08); }
-  50% { box-shadow: 0 0 30px rgba(255, 255, 255, 0.14); }
+  0%, 100% { opacity: 0.7; }
+  50% { opacity: 1; }
 }
 
 @keyframes slideInLeft {
-  from { opacity: 0; transform: translateX(-20px); }
+  from { opacity: 0; transform: translateX(-8px); }
   to { opacity: 1; transform: translateX(0); }
 }
 
 @keyframes slideInRight {
-  from { opacity: 0; transform: translateX(20px); }
+  from { opacity: 0; transform: translateX(8px); }
   to { opacity: 1; transform: translateX(0); }
 }
 
-.animate-fadeInUp { animation: fadeInUp 0.5s ease-out forwards; }
-.animate-float { animation: float 3s ease-in-out infinite; }
+.animate-fadeInUp { animation: fadeInUp 0.25s ease-out forwards; }
+.animate-float { animation: float 4s ease-in-out infinite; }
 .animate-glowPulse { animation: glowPulse 2s ease-in-out infinite; }
-.animate-slideInLeft { animation: slideInLeft 0.3s ease-out forwards; }
-.animate-slideInRight { animation: slideInRight 0.3s ease-out forwards; }
+.animate-slideInLeft { animation: slideInLeft 0.2s ease-out forwards; }
+.animate-slideInRight { animation: slideInRight 0.2s ease-out forwards; }
 
-/* Staggered animations */
-.stagger-1 { animation-delay: 0.1s; }
-.stagger-2 { animation-delay: 0.2s; }
+.stagger-1 { animation-delay: 0.03s; }
+.stagger-2 { animation-delay: 0.06s; }
 
 /* Hover effects */
 .hover-scale {
-  @apply transition-transform duration-200 hover:scale-105;
+  @apply transition-transform duration-150 hover:scale-[1.02];
 }
 
 .hover-glow-white {
-  @apply transition-all duration-200 hover:shadow-lg hover:shadow-white/10;
+  @apply transition-colors duration-150;
 }
 
-/* Focus effects — white ring */
+/* Focus effects */
 .focus-glow {
   @apply focus:outline-none focus:ring-1 focus:ring-offset-0 focus:ring-white/30;
+}
+
+/* Subtle ChatGPT-style dark scrollbars */
+.scrollbar-hide {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+.scrollbar-hide::-webkit-scrollbar {
+  width: 6px;
+}
+.scrollbar-hide::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-hide::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.16);
+  border-radius: 9999px;
+}
+.scrollbar-hide::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.28);
 }
 
 @layer base {

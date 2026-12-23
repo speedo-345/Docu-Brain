@@ -1,3 +1,6 @@
+import { clearRejectedBrowserSession } from '@/lib/sessionAuth';
+import type { ChartPayload } from '@/lib/chartData';
+import type { ChatHistoryCursor, ChatMessageSource, CitationVerification } from '@/lib/chatHistory';
 
 import apiClient from './apiClient'
 
@@ -17,10 +20,11 @@ export interface UploadResponse {
 }
 
 export const docsService = {
-    uploadDocument: async (file: File, onProgress?: (percent: number) => void) => {
+    uploadDocument: async (file: File, onProgress?: (percent: number) => void, roomId?: string) => {
         const formData = new FormData();
         formData.append('pdf', file);
-        const response = await apiClient.post('/docs/upload', formData, {
+        const route = roomId ? `/rooms/${encodeURIComponent(roomId)}/documents` : '/docs/upload';
+        const response = await apiClient.post(route, formData, {
             headers: {
                 'Content-Type': 'multipart/form-data',
             },
@@ -39,63 +43,103 @@ export const docsService = {
         return response.data as UploadResponse;
     },
 
-    searchDocument: async (query: string, docId: string, history: any[] = [], onChunk?: (text: string) => void, onSources?: (sources: any[]) => void, onChart?: (chartData: any) => void, onDebate?: (type: string, data: string) => void) => {
+    getDocumentFile: async (docId: string, signal?: AbortSignal) => {
+        const response = await apiClient.get<Blob>(`/docs/${encodeURIComponent(docId)}/file`, {
+            responseType: 'blob', signal
+        });
+        return response.data;
+    },
+
+    searchDocument: async (
+        query: string,
+        docId: string,
+        onChunk?: (text: string) => void,
+        onSources?: (sources: ChatMessageSource[]) => void,
+        onChart?: (chartData: ChartPayload) => void,
+        onDebate?: (type: string, data: string) => void,
+        turnId?: string,
+        signal?: AbortSignal,
+        onCitationVerification?: (verification: CitationVerification) => void
+    ) => {
+        signal?.throwIfAborted();
         const token = localStorage.getItem('token');
-        const response = await fetch("http://localhost:5000/api/docs/search", {
+        const response = await fetch("/api/docs/search", {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 ...(token ? { 'Authorization': `Bearer ${token}` } : {})
             },
-            body: JSON.stringify({ query, docId, history })
+            body: JSON.stringify({ query, docId, turnId }),
+            signal
         });
 
-        if (!response.ok) throw new Error('Search request failed');
-        if (!response.body) throw new Error('ReadableStream not supported');
+        signal?.throwIfAborted();
+        if (!response.ok) {
+            if (response.status === 401) clearRejectedBrowserSession(token);
+            const body = await response.json().catch(() => null);
+            throw new Error(body?.error || 'Search request failed. Please try again.');
+        }
+        if (!response.body) throw new Error('This browser could not read the answer stream.');
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let done = false;
-        let fullAnswer = "";
-        let finalSources: any[] = [];
-
-        while (!done) {
-            const { value, done: readerDone } = await reader.read();
-            done = readerDone;
-            if (value) {
-                const chunkStr = decoder.decode(value, { stream: !done });
-                const lines = chunkStr.split('\n\n');
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        try {
-                            const parsed = JSON.parse(line.slice(6));
-                            if (parsed.type === 'token') {
-                                fullAnswer += parsed.data;
-                                if (onChunk) onChunk(parsed.data);
-                            } else if (parsed.type === 'results') {
-                                finalSources = parsed.data;
-                                if (onSources) onSources(parsed.data);
-                            } else if (parsed.type === 'chart') {
-                                if (onChart) onChart(parsed.data);
-                            } else if (parsed.type === 'debate_advocate' || parsed.type === 'debate_critic' || parsed.type === 'debate_verdict' || parsed.type === 'debate_status') {
-                                if (onDebate) onDebate(parsed.type, parsed.data);
-                            }
-                        } catch(e) {}
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+        const cancel = () => { void reader.cancel().catch(() => {}); };
+        signal?.addEventListener('abort', cancel, { once: true });
+        let pending = '';
+        let fullAnswer = '';
+        let finalSources: ChatMessageSource[] = [];
+        let complete = false;
+        try {
+            signal?.throwIfAborted();
+            while (!complete) {
+                const { value, done } = await reader.read();
+                signal?.throwIfAborted();
+                if (done) break;
+                pending += value;
+                const frames = pending.split('\n\n');
+                pending = frames.pop() ?? '';
+                for (const frame of frames) {
+                    signal?.throwIfAborted();
+                    if (!frame.startsWith('data: ')) continue;
+                    const event = JSON.parse(frame.slice(6));
+                    if (event.type === 'error') throw new Error(event.data);
+                    if (event.type === 'done') {
+                        complete = true;
+                        break;
+                    }
+                    if (event.type === 'token') {
+                        fullAnswer += event.data;
+                        onChunk?.(event.data);
+                    } else if (event.type === 'results') {
+                        finalSources = event.data;
+                        onSources?.(finalSources);
+                    } else if (event.type === 'chart') {
+                        onChart?.(event.data);
+                    } else if (event.type === 'citation_verification') {
+                        onCitationVerification?.(event.data);
+                    } else if (event.type.startsWith('debate_')) {
+                        onDebate?.(event.type, event.data);
                     }
                 }
             }
+            if (!complete) throw new Error('The answer was interrupted. Please try again.');
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+            await reader.cancel().catch(() => {});
+            reader.releaseLock();
         }
-        
+
         return { answer: fullAnswer, sources: finalSources };
     },
 
-    getChatHistory: async (docId: string, before?: string) => {
+    getChatHistory: async (docId: string, before?: ChatHistoryCursor, signal?: AbortSignal, limit: number = 50) => {
+        const params = new URLSearchParams();
+        params.append('limit', String(limit));
+        if (before) {
+            params.append('before', before.timestamp);
+            params.append('beforeId', before.id);
+        }
 
-        const params= new URLSearchParams();
-        params.append('limit', '50');
-        if(before) params.append('before', before);
-
-        const response = await apiClient.get(`/docs/${docId}/chat?${params.toString()}`);
+        const response = await apiClient.get(`/docs/${encodeURIComponent(docId)}/chat?${params.toString()}`, { signal });
         return response.data;
     },
 
@@ -104,13 +148,13 @@ export const docsService = {
         return response.data;
     },
 
-    getDocumentStatus: async (docId: string) => {
-        const response = await apiClient.get(`/docs/${docId}/status`);
+    getDocumentStatus: async (docId: string, signal?: AbortSignal) => {
+        const response = await apiClient.get(`/docs/${docId}/status`, { signal });
         return response.data;
     },
 
-    retryDocument: async (docId: string) => {
-        const response = await apiClient.post(`/docs/${docId}/retry`);
+    retryDocument: async (docId: string, signal?: AbortSignal) => {
+        const response = await apiClient.post(`/docs/${docId}/retry`, undefined, { signal });
         return response.data;
     },
 

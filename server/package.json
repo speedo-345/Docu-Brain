@@ -2,11 +2,11 @@
   "name": "server",
   "version": "1.0.0",
   "main": "index.js",
-  
   "scripts": {
-    "start": "node --loader ts-node/esm src/index.ts",
+    "start": "node dist/index.js",
     "build": "tsc",
-    "dev": "nodemon --exec tsx src/index.ts"
+    "dev": "nodemon --exec tsx src/index.ts",
+    "test": "npm run build && node --test"
   },
   "keywords": [],
   "author": "",
@@ -20,10 +20,11 @@
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
+    "express-rate-limit": "8.7.5",
     "form-data": "^4.0.5",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.2.1",
-    "multer": "^2.0.2"
+    "multer": "2.5.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

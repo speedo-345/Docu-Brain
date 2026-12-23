@@ -1,0 +1,7 @@
+# Optional local development override. Reuse the built AI image and mount
+# Python source read-only so prompt and retrieval changes can be tested without
+# downloading the locked dependencies again. Do not use this for deployment.
+services:
+  ai-engine:
+    volumes:
+      - ./ai-engine/app:/app/app:ro

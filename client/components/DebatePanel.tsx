@@ -1,6 +1,8 @@
 'use client';
 
 import { useState } from 'react';
+import type { ChatMessageSource } from '@/lib/chatHistory';
+import AssistantMarkdown from './AssistantMarkdown';
 
 export interface DebateData {
   advocate: string;
@@ -9,81 +11,102 @@ export interface DebateData {
   status?: string;
 }
 
-export default function DebatePanel({ data }: { data: DebateData }) {
+interface DebatePanelProps {
+  data: DebateData;
+  sources?: ChatMessageSource[];
+  documentFilename?: string | null;
+  roomId?: string;
+  onCitationClick?: (page: number) => void;
+  readOnlyShare?: boolean;
+}
+
+function isDebateComplete(data: DebateData): boolean {
+  return !!data.advocate && !!data.critic && !!data.verdict;
+}
+
+function isDebateFailed(data: DebateData): boolean {
+  return !data.advocate && !data.critic && !data.verdict && !data.status;
+}
+
+export default function DebatePanel({
+  data,
+  sources,
+  documentFilename,
+  roomId,
+  onCitationClick,
+  readOnlyShare = false,
+}: DebatePanelProps) {
   const [activeTab, setActiveTab] = useState<'advocate' | 'critic' | 'verdict'>('advocate');
 
   const tabs = [
-    { id: 'advocate' as const, label: '🟢 Advocate', color: 'emerald' },
-    { id: 'critic' as const, label: '🔴 Critic', color: 'red' },
-    { id: 'verdict' as const, label: '⚖️ Verdict', color: 'amber' },
+    { id: 'advocate' as const, label: 'Advocate', dot: 'bg-emerald-400' },
+    { id: 'critic' as const, label: 'Critic', dot: 'bg-rose-400' },
+    { id: 'verdict' as const, label: 'Verdict', dot: 'bg-amber-400' },
   ];
 
-  const borderColors: Record<string, string> = {
-    advocate: 'rgba(52, 211, 153, 0.25)',
-    critic: 'rgba(248, 113, 113, 0.25)',
-    verdict: 'rgba(251, 191, 36, 0.25)',
-  };
+  const complete = isDebateComplete(data);
+  const failed = isDebateFailed(data);
 
-  const glowColors: Record<string, string> = {
-    advocate: '0 0 20px rgba(52, 211, 153, 0.08)',
-    critic: '0 0 20px rgba(248, 113, 113, 0.08)',
-    verdict: '0 0 20px rgba(251, 191, 36, 0.08)',
-  };
-
-  const textColors: Record<string, string> = {
-    advocate: '#6ee7b7',
-    critic: '#fca5a5',
-    verdict: '#fcd34d',
-  };
-
-  const content: Record<string, string> = {
-    advocate: data.advocate || 'Analyzing...',
-    critic: data.critic || 'Analyzing...',
-    verdict: data.verdict || 'Awaiting arguments...',
+  const activeText = data[activeTab];
+  const fallbackText: Record<'advocate' | 'critic' | 'verdict', string> = {
+    advocate: failed ? 'The debate could not complete.' : 'Analyzing...',
+    critic: failed ? 'The debate could not complete.' : 'Analyzing...',
+    verdict: failed ? 'No verdict was delivered.' : complete ? '' : 'Awaiting arguments...',
   };
 
   return (
-    <div className="w-full my-2 animate-fadeInUp" style={{ minWidth: 280 }}>
+    <div className="w-full my-2.5 animate-fadeInUp min-w-0">
       {/* Status */}
       {data.status && (
-        <p className="text-xs text-white/40 mb-2 italic">{data.status}</p>
+        <p role="status" className="text-xs text-[#8e8e8e] mb-2 italic">{data.status}</p>
       )}
 
-      {/* Tab Bar */}
-      <div className="flex gap-1 mb-2">
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all duration-200 ${
-              activeTab === tab.id
-                ? 'glass-glow'
-                : 'glass opacity-50 hover:opacity-80'
-            }`}
-            style={{
-              borderColor: activeTab === tab.id ? borderColors[tab.id] : 'transparent',
-              color: activeTab === tab.id ? textColors[tab.id] : '#888',
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Segmented Tab Bar */}
+      <div
+        role="tablist"
+        aria-label="Debate perspectives"
+        className="flex gap-1 p-1 rounded-xl bg-[#171717] border border-white/10 mb-2"
+      >
+        {tabs.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/40 ${
+                isActive
+                  ? 'bg-[#2f2f2f] text-[#ececec]'
+                  : 'text-[#8e8e8e] hover:text-[#b4b4b4] hover:bg-white/5'
+              }`}
+            >
+              <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${tab.dot}`} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Content Panel */}
       <div
-        className="p-3 rounded-xl glass-glow transition-all duration-300"
-        style={{
-          borderColor: borderColors[activeTab],
-          boxShadow: glowColors[activeTab],
-        }}
+        role="tabpanel"
+        aria-label={activeTab}
+        className="p-3.5 rounded-xl bg-[#2a2a2a] border border-white/10"
       >
-        <p
-          className="text-sm whitespace-pre-wrap leading-relaxed"
-          style={{ color: textColors[activeTab] + 'cc' }}
-        >
-          {content[activeTab]}
-        </p>
+        {activeText ? (
+          <AssistantMarkdown
+            content={activeText}
+            sources={sources}
+            documentFilename={documentFilename}
+            roomId={roomId}
+            onCitationClick={onCitationClick}
+            readOnlyShare={readOnlyShare}
+          />
+        ) : (
+          <p className="text-sm text-[#8e8e8e] italic">{fallbackText[activeTab]}</p>
+        )}
       </div>
     </div>
   );

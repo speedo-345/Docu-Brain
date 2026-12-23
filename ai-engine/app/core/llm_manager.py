@@ -1,33 +1,55 @@
 import requests
+import asyncio
+from contextlib import aclosing
+from google import genai
+from google.genai import types
 from app.core.config import config
 
-# ══════════════════════════════════════════════════════════════════════════════
-# LLM MANAGER — Manages the language model used for answer generation
-#
-# PREVIOUS APPROACH (Ollama — commented out below):
-#   Used ChatOllama with llama3.2 (3B params) running locally.
-#
-#   WHY IT DIDN'T WORK WELL:
-#   1. llama3.2 (3B) is too small for nuanced document comprehension.
-#      It often produced vague, incomplete, or slightly wrong answers.
-#   2. The model requires ~4-6 GB RAM just to stay loaded, which combined
-#      with the embedding model + Docling + tree builder caused
-#      std::bad_alloc (C++ out-of-memory) crashes on ≤16 GB machines.
-#   3. Portability problem: Ollama must be manually installed on every
-#      machine, and the model must be pulled (ollama pull llama3.2).
-#      If someone clones this repo and doesn't have Ollama, nothing works.
-#   4. Cold-start latency: first query after idle takes 15-30 seconds
-#      while the model loads into RAM.
-#
-#   SOLUTION: Switched to Gemini 2.0 Flash via API.
-#   - Dramatically better response quality (orders of magnitude more capable)
-#   - Zero local RAM usage — runs on Google's servers
-#   - Works on ANY laptop with internet access
-#   - Free tier: 15 RPM / 1M tokens per day (plenty for personal use)
-#   - No installation needed — just an API key in .env
-#
-#   TO REVERT TO OLLAMA: Set MODEL_PROVIDER=ollama in your .env file.
-# ══════════════════════════════════════════════════════════════════════════════
+
+def transient_provider_error(error):
+    """A small bounded retry for upstream outages, never quota exhaustion."""
+    return getattr(error, "code", None) in (500, 502, 503, 504) or isinstance(error, TimeoutError)
+
+
+class GeminiChat:
+    def __init__(self):
+        if not config.GEMINI_API_KEY:
+            raise ValueError("Set GEMINI_API_KEY for Gemini chat.")
+        self.client = genai.Client(api_key=config.GEMINI_API_KEY)
+        self.options = types.GenerateContentConfig(temperature=0, max_output_tokens=2048)
+
+    async def ainvoke(self, prompt):
+        for attempt in range(2):
+            try:
+                response = await self.client.aio.models.generate_content(
+                    model=config.GEMINI_MODEL, contents=prompt, config=self.options
+                )
+                return response.text or ""
+            except Exception as error:
+                if attempt or not transient_provider_error(error):
+                    raise
+                await asyncio.sleep(0.5)
+
+    async def astream(self, prompt):
+        emitted = False
+        for attempt in range(2):
+            try:
+                stream = await self.client.aio.models.generate_content_stream(
+                    model=config.GEMINI_MODEL, contents=prompt, config=self.options
+                )
+                async with aclosing(stream) as responses:
+                    async for response in responses:
+                        if response.text:
+                            emitted = True
+                            yield response.text
+                return
+            except Exception as error:
+                # Once visible text is emitted, retrying would duplicate or
+                # mix two answers. Let the existing retry-turn UI recover.
+                if emitted or attempt or not transient_provider_error(error):
+                    raise
+                await asyncio.sleep(0.5)
+
 
 class LLMManager:
     _instance = None
@@ -61,14 +83,7 @@ class LLMManager:
                 )
             else:
                 # ── GEMINI (cloud API — recommended) ──
-                from langchain_google_genai import ChatGoogleGenerativeAI
-                print(f"[*] Loading CLOUD model via Gemini API: {config.GEMINI_MODEL}")
-                cls._instance = ChatGoogleGenerativeAI(
-                    model=config.GEMINI_MODEL,
-                    google_api_key=config.GEMINI_API_KEY,
-                    temperature=0,
-                    max_output_tokens=2048,
-                )
+                cls._instance = GeminiChat()
 
         return cls._instance
 
@@ -95,41 +110,3 @@ class LLMManager:
             # Gemini is cloud-based — no RAM to free
             cls._instance = None
             print("[*] Gemini API session cleared (no RAM to free).")
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# ORIGINAL OLLAMA-ONLY CODE (preserved for reference):
-# ══════════════════════════════════════════════════════════════════════════════
-#
-# from langchain_ollama import ChatOllama
-# from app.core.config import config
-#
-# class LLMManager:
-#     _instance=None
-#
-#     @classmethod
-#     def get_llm(cls):
-#         if cls._instance is None:
-#             cls._instance=ChatOllama(
-#                 model=config.OLLAMA_MODEL,
-#                 base_url=config.OLLAMA_BASE_URL,
-#                 temperature=0,
-#                 num_ctx=4096,
-#                 keep_alive="5m"
-#             )
-#         return cls._instance
-#
-#     @classmethod
-#     def unload_model(cls):
-#         print(f"[*] Sending Unload signal for {config.OLLAMA_MODEL}...")
-#         try:
-#             url=f"{config.OLLAMA_BASE_URL}/api/generate"
-#             payload={
-#                 "model": config.OLLAMA_MODEL,
-#                 "keep_alive":0
-#             }
-#             requests.post(url, json=payload)
-#             cls._instance = None
-#             print("✅ Model unloaded. RAM is now free.")
-#         except Exception as e:
-#             print(f"❌ Failed to unload model: {e}")

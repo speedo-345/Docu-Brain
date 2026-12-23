@@ -28,6 +28,17 @@ if INDEX_NAME not in pc.list_indexes().names():
     
 index=pc.Index(INDEX_NAME)  
 
+async def check_vector_store() -> bool:
+    """Check the data endpoint and the configured embedding dimension."""
+    try:
+        stats = await asyncio.wait_for(
+            asyncio.to_thread(index.describe_index_stats, _request_timeout=2.0),
+            timeout=3.0,
+        )
+        return stats["dimension"] == config.EMBEDDING_DIMENSION
+    except Exception:
+        return False
+
 
 # ──────────────────────────────────────────────────────────────────────
 # RAPTOR IMPROVEMENT #4 — Pre-assign IDs to chunks BEFORE upserting.
@@ -40,13 +51,15 @@ def assign_chunk_ids(filename: str, chunks: list):
     Must be called BEFORE upsert_vectors() and BEFORE tree building,
     so that the tree builder can read chunk['id'] for children_ids.
     """
-    for chunk in chunks:
-        if 'id' not in chunk:
-            chunk['id'] = f"{filename}_{uuid.uuid4().hex[:8]}"
+    for position, chunk in enumerate(chunks):
+        chunk.setdefault('id', f"{filename}_{position}")
     return chunks
 
 
 async def upsert_vectors(filename: str, chunks: list, vectors: list, user_id: str = None):
+    if not chunks or len(chunks) != len(vectors):
+        return False
+    run_id = uuid.uuid4().hex
     
 
     print(f"[*] Uploading {len(vectors)} vectors to Pinecone...")  
@@ -64,6 +77,7 @@ async def upsert_vectors(filename: str, chunks: list, vectors: list, user_id: st
         metadata=chunk_data.get('metadata', {}).copy()
         metadata['filename']=filename
         metadata['text']=chunk_data['text']#The text must be in metadata to read it back
+        metadata['indexing_run'] = run_id
         
         if user_id:
             metadata['user_id'] = user_id
@@ -84,10 +98,45 @@ async def upsert_vectors(filename: str, chunks: list, vectors: list, user_id: st
         for i in range(0, len(upsert_data), batch_size):
             await asyncio.to_thread(index.upsert, vectors=upsert_data[i:i+batch_size], namespace=user_id or "")
             
-        print("✅ Upload Successful!")
-        return True    
+        # Failed or interrupted runs may have left extra chunks, including older
+        # IDs. Only clean up records belonging to this PDF and this namespace.
+        stale_filter = {
+            "$and": [
+                {"filename": {"$eq": filename}},
+                {"$or": [
+                    {"indexing_run": {"$ne": run_id}},
+                    {"indexing_run": {"$exists": False}},
+                ]},
+            ]
+        }
+        await asyncio.to_thread(index.delete, filter=stale_filter, namespace=user_id or "")
+
+        # Pinecone reads can lag writes. Confirm every expected chunk belongs
+        # to this run and obsolete chunks no longer appear before reporting ready.
+        for delay in (0, 0.5, 1, 2, 4):
+            if delay:
+                await asyncio.sleep(delay)
+            visible = True
+            for start in range(0, len(upsert_data), batch_size):
+                ids = [record["id"] for record in upsert_data[start:start + batch_size]]
+                response = await asyncio.to_thread(index.fetch, ids=ids, namespace=user_id or "")
+                fetched = response["vectors"]
+                if any(record_id not in fetched or fetched[record_id]["metadata"].get("indexing_run") != run_id
+                       for record_id in ids):
+                    visible = False
+                    break
+            if visible:
+                old = await asyncio.to_thread(
+                    index.query, vector=vectors[0], top_k=1, include_metadata=False,
+                    filter=stale_filter, namespace=user_id or ""
+                )
+                if not old["matches"]:
+                    print("Vector upload verified")
+                    return True
+        print("Vector visibility verification timed out")
+        return False
     except Exception as e:
-        print(f"❌ Database Upload Failed: {e}")
+        print(f"Vector upload failed: {type(e).__name__}")
         return False
     
 
@@ -151,18 +200,9 @@ def cosine_similarity(vec_a, vec_b):
     return float(dot / norm)
 
 
-async def delete_vectors(filename: str, user_id: str = None):
-    try:
-        await asyncio.to_thread(
-            index.delete,
-            filter={
-                "filename": {"$eq":filename}
-            },
-            namespace=user_id or ""
-        )    
-        print("✅ Pinecone cleanup successful")
-        return True
-    
-    except Exception as e:
-        print(f"❌ Pinecone Delete Failed: {e}")
-        return False
+async def delete_vectors(filename: str, user_id: str):
+    await asyncio.to_thread(
+        index.delete,
+        filter={"filename": {"$eq": filename}},
+        namespace=user_id,
+    )

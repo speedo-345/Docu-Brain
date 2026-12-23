@@ -1,6 +1,57 @@
 'use client';
 
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useSyncExternalStore } from 'react';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface SpeechRecognitionInstance {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+}
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+
+interface WindowWithSpeechRecognition extends Window {
+  SpeechRecognition?: SpeechRecognitionConstructor;
+  webkitSpeechRecognition?: SpeechRecognitionConstructor;
+}
+
+function subscribeNoop() {
+  return () => {};
+}
+
+function getSpeechSupportSnapshot(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as WindowWithSpeechRecognition;
+  return !!(win.SpeechRecognition || win.webkitSpeechRecognition);
+}
+
+interface UseVoiceInputOptions {
+  onTranscript?: (text: string) => void;
+  onStop?: (finalTranscript: string) => void;
+}
 
 interface UseVoiceInputReturn {
   isListening: boolean;
@@ -10,24 +61,23 @@ interface UseVoiceInputReturn {
   isSupported: boolean;
 }
 
-export function useVoiceInput(): UseVoiceInputReturn {
+export function useVoiceInput(options?: UseVoiceInputOptions): UseVoiceInputReturn {
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
-  const [isSupported, setIsSupported] = useState(false);
-  const recognitionRef = useRef<any>(null);
+  const isSupported = useSyncExternalStore(subscribeNoop, getSpeechSupportSnapshot, () => false);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const silenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const latestTranscriptRef = useRef('');
+  const optionsRef = useRef(options);
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      setIsSupported(!!SpeechRecognition);
-    }
-  }, []);
+    optionsRef.current = options;
+  });
 
   const startListening = useCallback(() => {
     if (typeof window === 'undefined') return;
 
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const win = window as WindowWithSpeechRecognition;
+    const SpeechRecognition = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRecognition) return;
 
     const recognition = new SpeechRecognition();
@@ -37,10 +87,11 @@ export function useVoiceInput(): UseVoiceInputReturn {
 
     recognition.onstart = () => {
       setIsListening(true);
+      latestTranscriptRef.current = '';
       setTranscript('');
     };
 
-    recognition.onresult = (event: any) => {
+    recognition.onresult = (event: SpeechRecognitionEventLike) => {
       let finalTranscript = '';
       let interimTranscript = '';
 
@@ -53,7 +104,10 @@ export function useVoiceInput(): UseVoiceInputReturn {
         }
       }
 
-      setTranscript(finalTranscript || interimTranscript);
+      const nextTranscript = finalTranscript || interimTranscript;
+      latestTranscriptRef.current = nextTranscript;
+      setTranscript(nextTranscript);
+      optionsRef.current?.onTranscript?.(nextTranscript);
 
       // Reset silence timer on every result
       if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
@@ -63,7 +117,7 @@ export function useVoiceInput(): UseVoiceInputReturn {
       }, 2000);
     };
 
-    recognition.onerror = (event: any) => {
+    recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
       console.error('Speech recognition error:', event.error);
       setIsListening(false);
     };
@@ -74,6 +128,7 @@ export function useVoiceInput(): UseVoiceInputReturn {
         clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = null;
       }
+      optionsRef.current?.onStop?.(latestTranscriptRef.current);
     };
 
     recognitionRef.current = recognition;

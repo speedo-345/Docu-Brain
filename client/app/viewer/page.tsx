@@ -1,6 +1,10 @@
 'use client';
 
-import { useEffect, useState, useRef, Suspense } from 'react';
+import Link from 'next/link';
+import { isAxiosError } from 'axios';
+import { pollDocumentStatus } from '@/lib/documentStatusPolling';
+import { useEffect, useState, useRef, useMemo, Suspense } from 'react';
+import ShareDocumentDialog from '@/components/ShareDocumentDialog';
 import ChatSidebar from '@/components/ChatSidebar';
 import dynamic from 'next/dynamic';
 const DocumentViewer = dynamic(() => import('@/components/DocumentViewer'), { ssr: false });
@@ -8,6 +12,7 @@ import InfoPanel from '@/components/InfoPanel';
 import { Menu, Loader, CheckCircle, X, AlertTriangle } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { docsService } from '@/services/docsService';
+import { getUploadErrorMessage } from '@/lib/uploadError';
 
 import { PanelGroup, Panel, PanelResizeHandle } from 'react-resizable-panels';
 
@@ -32,41 +37,55 @@ function getStageDisplay(stage?: string | null): { icon: string; label: string }
 function ViewerContent() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
-  const [viewerClosed, setViewerClosed]=useState(false);
-  
+  const [rightPanelCollapsed] = useState(false);
+  const [viewerClosedDocId, setViewerClosedDocId] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadState, setUploadState] = useState<{
     status: 'idle' | 'uploading' | 'processing' | 'success' | 'error';
     progress: number;
     filename: string;
+    displayName?: string;
     docId?: string;
+    error?: string;
   }>({ status: 'idle', progress: 0, filename: '' });
 
   // ── Processing status polling ──
-  const [docStatus, setDocStatus] = useState<{ status: string; stage?: { stage: string; message: string } | null }>({ status: 'unknown' });
-  const [statusBannerDismissed, setStatusBannerDismissed] = useState(false);
+  const [docStatusState, setDocStatusState] = useState<{ docId: string | null; status: string; roomId?: string; stage?: { stage: string; message: string } | null }>({ docId: null, status: 'unknown' });
+  const [pollRevision, setPollRevision] = useState(0);
+  const [retryingDocId, setRetryingDocId] = useState<string | null>(null);
+  const retryRequest = useRef<AbortController | null>(null);
+  const [dismissedDocId, setDismissedDocId] = useState<string | null>(null);
 
-  
-  const [targetPage, setTargetPage]= useState<number| null>(null);
-  
+
+  const [citationOverride, setCitationOverride] = useState<{ docId: string | null; requestedPage: number; page: number } | null>(null);
+
   const searchParams = useSearchParams();
-  
+
   const filename = searchParams.get('file');
   const docId = searchParams.get('docId');
   const displayName = searchParams.get('name') || filename;
-  
+  const requestedPage = Number(searchParams.get('page'));
+  const viewerClosed = !!docId && viewerClosedDocId === docId;
+  const statusBannerDismissed = !!docId && dismissedDocId === docId;
+  const isRetrying = !!docId && retryingDocId === docId;
+  const docStatus = docStatusState.docId === docId ? docStatusState : { docId, status: 'unknown', roomId: undefined, stage: undefined };
+  const roomId = docStatus.roomId;
+  const roomsHref = roomId ? `/rooms?roomId=${encodeURIComponent(roomId)}` : '/rooms';
+  const targetPage = useMemo(() => {
+    if (citationOverride && citationOverride.docId === docId && citationOverride.requestedPage === requestedPage) {
+      return { page: citationOverride.page };
+    }
+    return Number.isSafeInteger(requestedPage) && requestedPage > 0 ? { page: requestedPage } : null;
+  }, [citationOverride, docId, requestedPage]);
 
-  useEffect(()=>{
-    setViewerClosed(false);
-    // Reset status banner when switching documents
-    setStatusBannerDismissed(false);
-    setDocStatus({ status: 'unknown' });
+  useEffect(() => {
+    return () => retryRequest.current?.abort();
   }, [docId]);
 
   // Listen for reopen-viewer events (e.g. clicking the same doc again after closing)
   useEffect(() => {
-    const handler = () => setViewerClosed(false);
+    const handler = () => setViewerClosedDocId(null);
     window.addEventListener('reopen-viewer', handler);
     return () => window.removeEventListener('reopen-viewer', handler);
   }, []);
@@ -75,40 +94,28 @@ function ViewerContent() {
   useEffect(() => {
     if (!docId) return;
 
-    let cancelled = false;
-
-    const pollStatus = async () => {
-      try {
-        const status = await docsService.getDocumentStatus(docId);
-        if (!cancelled) {
-          setDocStatus(status);
-
-          // Stop polling once processing is done
-          if (status.status === 'ready' || status.status === 'failed') {
-            // Auto-dismiss the banner after 5 seconds when complete
-            if (status.status === 'ready') {
-              setTimeout(() => {
-                if (!cancelled) setStatusBannerDismissed(true);
-              }, 5000);
-            }
-            return; // Don't schedule another poll
-          }
+    let dismissTimer: ReturnType<typeof setTimeout> | undefined;
+    const stop = pollDocumentStatus(
+      signal => docsService.getDocumentStatus(docId, signal),
+      status => {
+        setDocStatusState({ ...status, docId });
+        if (status.status === 'ready') {
+          dismissTimer = setTimeout(() => setDismissedDocId(docId), 5000);
         }
-      } catch (error) {
-        console.error("Status poll failed:", error);
-      }
-
-      // Schedule next poll
-      if (!cancelled) {
-        setTimeout(pollStatus, 3000);
-      }
+      },
+      error => {
+        if (isAxiosError(error) && error.response?.status === 404) {
+          setDocStatusState({ docId, status: 'unavailable' });
+          return;
+        }
+        console.error('Could not refresh document status');
+      },
+    );
+    return () => {
+      stop();
+      clearTimeout(dismissTimer);
     };
-
-    // Start polling
-    pollStatus();
-
-    return () => { cancelled = true; };
-  }, [docId]);
+  }, [docId, pollRevision]);
 
 
   const handleUploadClick = () => {
@@ -122,7 +129,7 @@ function ViewerContent() {
     if (!file) return;
 
     setUploadState({ status: 'uploading', progress: 0, filename: file.name });
-    
+
     try {
       const data = await docsService.uploadDocument(file, (percent) => {
         setUploadState(prev => ({ ...prev, progress: percent }));
@@ -132,63 +139,76 @@ function ViewerContent() {
       });
 
       const finalDocName = data.filename ?? file.name;
+      const finalDisplayName = data.originalName ?? file.name;
 
-      setUploadState(prev => ({ ...prev, status: 'success', docId: data.docId, filename: finalDocName }));
-      
+      setUploadState(prev => ({ ...prev, status: 'success', docId: data.docId, filename: finalDocName, displayName: finalDisplayName }));
+
       // Tell InfoPanel to refresh the library list
       window.dispatchEvent(new Event('refresh-library'));
-      
+
       // Keep success banner for 5 seconds so user can click 'Open Document' if they want
       setTimeout(() => {
         setUploadState({ status: 'idle', progress: 0, filename: '' });
       }, 5000);
 
     } catch (error) {
-      console.error("Background upload error:", error);
-      setUploadState(prev => ({ ...prev, status: 'error' }));
+      const message = getUploadErrorMessage(error);
+      console.error("Background upload failed");
+      setUploadState(prev => ({ ...prev, status: 'error', error: message }));
       setTimeout(() => {
         setUploadState({ status: 'idle', progress: 0, filename: '' });
-      }, 3000);
+      }, 6000);
     }
-    
+
     e.target.value = '';
   };
 
   const handleCitationClick=(pageNumber: number)=>{
-    setTargetPage(pageNumber);
+    setViewerClosedDocId(null);
+    setCitationOverride({ docId, requestedPage, page: pageNumber });
   };
 
   // Determine what the processing banner should show
   const isProcessing = docStatus.status === 'processing';
   const isFailed = docStatus.status === 'failed';
-  const processingStage = isFailed ? 'failed' : (docStatus.stage?.stage || null);
+  const isReady = docStatus.status === 'ready';
+  const processingStage = isReady ? 'complete' : isFailed ? 'failed' : (docStatus.stage?.stage || null);
   const stageDisplay = getStageDisplay(processingStage);
-  const stageMessage = isFailed 
-    ? (docStatus.stage?.message || "AI processing failed. Basic search may still work.") 
+  const stageMessage = isFailed
+    ? (docStatus.stage?.message || "Indexing failed. Try uploading a text-based PDF.")
     : (docStatus.stage?.message || stageDisplay.label);
-  const showBanner = (isProcessing || isFailed) && !statusBannerDismissed;
-  // Show a "just completed" banner briefly
-  const justCompleted = docStatus.status === 'ready' && !statusBannerDismissed && processingStage === null;
-
-  const [isRetrying, setIsRetrying] = useState(false);
+  const showBanner = (isProcessing || isFailed || isReady) && !statusBannerDismissed;
 
   const handleRetry = async () => {
     if (!docId || isRetrying) return;
-    setIsRetrying(true);
+    const controller = new AbortController();
+    retryRequest.current = controller;
+    setRetryingDocId(docId);
     try {
-      await docsService.retryDocument(docId);
-      // Restart polling by resetting the status locally
-      setDocStatus({ status: 'processing', stage: { stage: 'parsing', message: 'Restarting processing...' } });
-      setStatusBannerDismissed(false);
-    } catch (error: any) {
-      alert(error.response?.data?.error || "Retry failed");
+      await docsService.retryDocument(docId, controller.signal);
+      if (controller.signal.aborted) return;
+      setDocStatusState({ docId, status: 'processing', stage: { stage: 'parsing', message: 'Restarting processing...' } });
+      setDismissedDocId(null);
+      setPollRevision(revision => revision + 1);
+    } catch (error: unknown) {
+      if (!controller.signal.aborted) {
+        alert((isAxiosError(error) && error.response?.data?.error) || 'Retry failed');
+      }
     } finally {
-      setIsRetrying(false);
+      if (retryRequest.current === controller) {
+        retryRequest.current = null;
+        if (!controller.signal.aborted) setRetryingDocId(null);
+      }
     }
   };
 
   return (
     <div className="flex flex-col h-screen w-full overflow-hidden bg-background">
+      {docStatus.status === 'unavailable' && (
+        <div role="alert" className="mx-4 mt-2 glass p-3 rounded-lg border border-red-500/30 text-sm">
+          This document is unavailable. <Link href="/viewer" className="text-blue-300 underline">Return to your library</Link>.
+        </div>
+      )}
       {/* ── Processing Status Banner ── */}
       {showBanner && (
         <div className={`flex-shrink-0 mx-4 mt-2 mb-0 glass p-3 rounded-lg border flex items-center gap-3 animate-fadeInUp z-50 ${isFailed ? 'border-red-500/30' : 'border-blue-500/20'}`}>
@@ -206,11 +226,11 @@ function ViewerContent() {
                 {stageMessage}
               </p>
               {processingStage && processingStage !== 'complete' && processingStage !== 'failed' && (
-                <p className="text-xs text-gray-400 mt-0.5">You can already ask questions — enhanced search is building in background</p>
+                <p className="text-xs text-gray-400 mt-0.5">Chat is available when indexing finishes.</p>
               )}
             </div>
           </div>
-          
+
           {isFailed && (
             <button
               onClick={handleRetry}
@@ -222,8 +242,10 @@ function ViewerContent() {
           )}
 
           <button
-            onClick={() => setStatusBannerDismissed(true)}
-            className="p-1 hover:bg-white/10 rounded text-gray-500 hover:text-gray-300 transition-colors flex-shrink-0 ml-2"
+            type="button"
+            onClick={() => setDismissedDocId(docId)}
+            aria-label="Dismiss status banner"
+            className="p-1 hover:bg-[#3a3a3a] rounded text-[#8e8e8e] hover:text-[#ececec] transition-colors flex-shrink-0 ml-2"
           >
             <X size={14} />
           </button>
@@ -234,42 +256,77 @@ function ViewerContent() {
         {/* Menu Button to restore sidebar */}
         {sidebarCollapsed && (
           <button
+            type="button"
             onClick={() => setSidebarCollapsed(false)}
-            className="fixed top-4 left-4 z-50 p-2 glass rounded-lg text-white/80 hover:text-white"
+            aria-label="Open chat sidebar"
+            className="fixed bottom-5 left-4 z-50 p-2.5 bg-[#2f2f2f] border border-white/15 rounded-full text-[#ececec] hover:bg-[#3a3a3a] shadow-lg transition-colors"
           >
-            <Menu size={20} />
+            <Menu size={18} />
           </button>
         )}
 
         <PanelGroup direction="horizontal" className="flex-1 overflow-hidden">
           {/* Left Sidebar - Chat */}
-          {!sidebarCollapsed && (
+          {!sidebarCollapsed && docId && (
             <>
-              <Panel defaultSize={25} minSize={15} maxSize={50} id="chat" order={1} className="flex h-full flex-col z-40 md:z-0 left-0 top-0 md:relative fixed w-screen md:w-auto">
+              <Panel defaultSize={28} minSize={18} maxSize={50} id="chat" order={1} className="flex h-full flex-col z-40 md:z-0 left-0 top-0 md:relative fixed w-screen md:w-auto">
                 <ChatSidebar
-                  docId={docId as string}
-                  isFullScreen={viewerClosed || !docId}
+                  key={docId}
+                  documentFilename={filename}
+                  roomId={roomId}
+                  docId={docId}
+                  isFullScreen={viewerClosed}
                   onUploadClick={handleUploadClick}
                   isCollapsed={sidebarCollapsed}
                   onCollapsedChange={setSidebarCollapsed}
                   onCitationClick={handleCitationClick}
                 />
               </Panel>
-              {(!viewerClosed && docId) && (
-                <PanelResizeHandle className="w-[3px] bg-white/10 hover:bg-blue-500 transition-colors cursor-col-resize active:bg-blue-600 hidden md:flex" />
+              {!viewerClosed && (
+                <PanelResizeHandle className="w-[3px] bg-white/5 hover:bg-[#10a37f] transition-colors cursor-col-resize active:bg-[#10a37f] hidden md:flex" />
               )}
             </>
           )}
 
+          {/* Empty state when no document is selected */}
+          {!docId && (
+            <Panel defaultSize={80} minSize={30} id="empty" order={2} className="flex flex-col h-full items-center justify-center p-6 bg-[#212121]">
+              <div className="max-w-sm text-center space-y-4">
+                <h1 className="text-xl font-semibold text-[#ececec]">Select a document</h1>
+                <p className="text-sm text-[#b4b4b4]">Choose a PDF from your library or upload a new text-based PDF to start asking questions.</p>
+                <div className="flex justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleUploadClick}
+                    className="px-5 py-2 rounded-full text-sm font-medium bg-[#ececec] text-[#171717] hover:bg-white transition-colors"
+                  >
+                    Upload PDF
+                  </button>
+                  <Link href="/rooms" className="px-5 py-2 rounded-full text-sm font-medium bg-[#2f2f2f] text-[#ececec] border border-white/10 hover:bg-[#3a3a3a] transition-colors">
+                    Rooms
+                  </Link>
+                </div>
+              </div>
+            </Panel>
+          )}
+
           {/* Center - Document Viewer */}
           {(!viewerClosed && docId) && (
-            <Panel defaultSize={55} minSize={30} id="viewer" order={2} className="flex-col h-full overflow-hidden flex">
-              {filename && (
+            <Panel defaultSize={52} minSize={30} id="viewer" order={2} className="flex-col h-full overflow-hidden flex">
+              {filename && docId && (
                 <DocumentViewer
-                  highlightPage={targetPage?? 1}
+                  key={docId}
+                  docId={docId}
+                  citation={targetPage}
+                  actions={<>
+                    <Link href={roomsHref} className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#b4b4b4] hover:text-[#ececec] hover:bg-[#2f2f2f] transition-colors">
+                      {roomId ? 'Open room' : 'Rooms'}
+                    </Link>
+                    <ShareDocumentDialog docId={docId} roomScoped={!!roomId} />
+                  </>}
                   documentName={filename}
                   displayName={displayName || undefined}
-                  onClose={() => setViewerClosed(true)} />
+                  onClose={() => setViewerClosedDocId(docId)} />
               )}
             </Panel>
           )}
@@ -282,7 +339,7 @@ function ViewerContent() {
               )}
               <Panel defaultSize={20} minSize={15} maxSize={35} id="info" order={3} className="hidden lg:flex flex-col h-full">
                 <InfoPanel
-                  currentDocId={docId ?? undefined} 
+                  currentDocId={docId ?? undefined}
                   onUploadDocument={handleUploadClick}
                   />
               </Panel>
@@ -307,31 +364,37 @@ function ViewerContent() {
                 {uploadState.status === 'processing' && <Loader size={16} className="text-yellow-400 animate-spin" />}
                 {uploadState.status === 'success' && <CheckCircle size={16} className="text-green-400" />}
                 {uploadState.status === 'error' && <X size={16} className="text-red-400" />}
-                <span className="text-sm font-medium text-white truncate max-w-[150px]" title={uploadState.filename}>
-                  {uploadState.filename}
+                <span className="text-sm font-medium text-[#ececec] truncate max-w-[170px]" title={uploadState.displayName || uploadState.filename}>
+                  {uploadState.displayName || uploadState.filename}
                 </span>
               </div>
               <span className="text-xs text-white/70">
-                {uploadState.status === 'uploading' ? `${Math.round(uploadState.progress)}%` : 
+                {uploadState.status === 'uploading' ? `${Math.round(uploadState.progress)}%` :
                  uploadState.status === 'processing' ? 'Processing...' :
-                 uploadState.status === 'success' ? 'Ready' : 'Failed'}
+                 uploadState.status === 'success' ? 'Uploaded' : 'Failed'}
               </span>
             </div>
-            
+
             {(uploadState.status === 'uploading' || uploadState.status === 'processing') && (
               <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
-                <div 
+                <div
                   className={`h-full rounded-full transition-all duration-300 ${uploadState.status === 'processing' ? 'bg-yellow-400 w-full animate-pulse' : 'bg-blue-400'}`}
                   style={{ width: uploadState.status === 'uploading' ? `${uploadState.progress}%` : '100%' }}
                 />
               </div>
             )}
 
+            {uploadState.status === 'error' && uploadState.error && (
+              <p role="alert" className="text-xs text-red-300 mt-1 break-words max-w-[268px]">
+                {uploadState.error}
+              </p>
+            )}
+
             {uploadState.status === 'success' && uploadState.docId && (
               <div className="mt-2 flex justify-end">
-                <a 
-                  href={`/viewer?docId=${uploadState.docId}&file=${encodeURIComponent(uploadState.filename)}`}
-                  className="text-xs bg-blue-500/20 hover:bg-blue-500/40 text-blue-200 px-3 py-1.5 rounded transition-colors"
+                <a
+                  href={`/viewer?docId=${encodeURIComponent(uploadState.docId)}&file=${encodeURIComponent(uploadState.filename)}&name=${encodeURIComponent(uploadState.displayName || uploadState.filename)}`}
+                  className="text-xs bg-[#ececec] hover:bg-white text-[#171717] font-medium px-3 py-1 rounded-full transition-colors"
                 >
                   Open Document
                 </a>
@@ -341,12 +404,12 @@ function ViewerContent() {
         )}
 
         {/* Hidden file input */}
-        <input 
-          type="file" 
-          ref={fileInputRef} 
-          onChange={handleFileChange} 
-          className="hidden" 
-          accept=".pdf,.docx,.txt" 
+        <input
+          type="file"
+          ref={fileInputRef}
+          onChange={handleFileChange}
+          className="hidden"
+          accept=".pdf,.docx,.txt,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,application/vnd.openxmlformats-officedocument.presentationml.presentation"
         />
       </div>
     </div>
@@ -364,4 +427,3 @@ export default function ViewerPage() {
     </Suspense>
   );
 }
-

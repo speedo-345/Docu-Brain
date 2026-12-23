@@ -1,11 +1,13 @@
 import mongoose, { Document, Model, Schema, Types } from 'mongoose';
 
 export interface IDocument extends Document {
-    userId: Types.ObjectId; 
+    userId: Types.ObjectId;
+    roomId?: Types.ObjectId;
     filename: string;       // Multer-generated disk filename (e.g., "1782421534322-563834334.pdf")
     originalName: string;   // Human-readable original filename (e.g., "MyReport.pdf")
     fileUrl: string;
-    status: 'pending' | 'processing' | 'ready' | 'failed';
+    status: 'pending' | 'processing' | 'ready' | 'failed' | 'deleting';
+    share?: { tokenHash: string; expiresAt: Date };
     vectorId?: string; 
     createdAt: Date;
     updatedAt: Date;
@@ -18,6 +20,7 @@ const DocumentSchema = new Schema<IDocument>({
         ref: 'User',
         index: true
     },
+    roomId: { type: Schema.Types.ObjectId, ref: 'Room' },
     filename: {
         type: String,
         required: true,
@@ -35,9 +38,13 @@ const DocumentSchema = new Schema<IDocument>({
     },
     status: {
         type: String,
-        enum: ['pending', 'processing', 'ready', 'failed'],
+        enum: ['pending', 'processing', 'ready', 'failed', 'deleting'],
         default: 'pending',
         index: true 
+    },
+    share: {
+        tokenHash: { type: String, select: false },
+        expiresAt: Date
     },
     vectorId: {
         type: String,
@@ -45,6 +52,9 @@ const DocumentSchema = new Schema<IDocument>({
     }
 }, { timestamps: true });
 
+
+DocumentSchema.index({ userId: 1, roomId: 1, status: 1 });
+DocumentSchema.index({ 'share.tokenHash': 1 }, { sparse: true });
 
 const DocModel: Model<IDocument> = mongoose.models.Document || mongoose.model<IDocument>('Document', DocumentSchema);
 

@@ -1,6 +1,8 @@
 'use client';
 
 import { useState } from 'react';
+import { isAxiosError } from 'axios';
+import Image from 'next/image';
 import { Eye, EyeOff } from 'lucide-react';
 import Link from 'next/link';
 import { authService } from '@/services/authService';
@@ -31,8 +33,8 @@ export default function RegisterPage() {
       localStorage.setItem('user', JSON.stringify(response));
      
       router.push('/upload')
-    }catch(err: any){
-      setError(err.response?.data?.error || 'Registration failed')
+    }catch(err: unknown){
+      setError((isAxiosError(err) && err.response?.data?.error) || 'Registration failed')
     }finally{
       setIsLoading(false);
     }
@@ -43,34 +45,24 @@ export default function RegisterPage() {
       {/* Background */}
       <div className="absolute inset-0 bg-background pointer-events-none" />
 
-      {/* Subtle ambient orbs — white only, very low opacity */}
-      <div
-        className="absolute top-20 right-20 w-72 h-72 rounded-full opacity-[0.04] blur-3xl animate-float pointer-events-none"
-        style={{ background: 'radial-gradient(circle, #ffffff 0%, transparent 70%)' }}
-      />
-      <div
-        className="absolute bottom-20 left-20 w-72 h-72 rounded-full opacity-[0.03] blur-3xl animate-float pointer-events-none"
-        style={{ background: 'radial-gradient(circle, #ffffff 0%, transparent 70%)', animationDelay: '1.5s' }}
-      />
-
       {/* Content */}
-      <div className="relative z-10 w-full max-w-md px-4 sm:px-0">
+      <div className="relative z-10 w-full max-w-sm px-4 sm:px-0">
         {/* Logo/Title Area */}
         <div className="mb-8 text-center">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-xl glass-glow mb-4 overflow-hidden">
-            <img src="/favicon.ico" alt="DocuBrain Logo" className="w-10 h-10 object-contain" />
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-[#2f2f2f] border border-white/10 mb-4 overflow-hidden">
+            <Image src="/favicon.ico" alt="DocuBrain Logo" width={28} height={28} className="w-7 h-7 object-contain" />
           </div>
-          <h1 className="text-4xl font-bold tracking-tight mb-2 text-white">
-           Docu Brain
+          <h1 className="text-3xl font-semibold tracking-tight mb-1.5 text-foreground">
+           DocuBrain
           </h1>
-          <p className="text-foreground-secondary text-sm">Intelligent Document Analysis</p>
+          <p className="text-foreground-secondary text-sm">Create your account</p>
         </div>
 
         {/* Form Card */}
-        <div className="glass-glow p-8 rounded-xl space-y-6 animate-fadeInUp">
-          <form onSubmit={handleRegister} className="space-y-5">
+        <div className="bg-[#171717] border border-white/10 p-7 rounded-2xl space-y-5 animate-fadeInUp">
+          <form onSubmit={handleRegister} className="space-y-4">
             {error && (
-              <div className="bg-red-500/10 border border-red-500/50 text-red-500 text-sm p-3 rounded-lg text-center">
+              <div role="alert" className="bg-red-500/10 border border-red-500/40 text-red-300 text-sm p-3 rounded-lg text-center">
                 {error}
               </div>
             )}
@@ -125,9 +117,10 @@ export default function RegisterPage() {
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-foreground-secondary hover:text-foreground transition-colors"
                 >
-                  {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+                  {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                 </button>
               </div>
             </div>
@@ -137,7 +130,7 @@ export default function RegisterPage() {
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full py-3 px-4 rounded-lg font-semibold bg-white text-black hover:bg-white/90 hover:shadow-lg hover:shadow-white/10 transition-all duration-200 hover:scale-[1.02] disabled:opacity-50 flex items-center justify-center gap-2"
+              className="w-full py-2.5 px-4 rounded-full font-medium bg-[#ececec] text-[#171717] hover:bg-white transition-colors duration-150 disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {isLoading ? (
                 <>

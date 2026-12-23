@@ -1,0 +1,23 @@
+FROM node:24-bookworm-slim AS node-build
+WORKDIR /app/server
+COPY server/package*.json ./
+RUN npm ci
+COPY server/tsconfig.json ./
+COPY server/src ./src
+RUN npm run build && npm prune --omit=dev
+
+FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 && rm -rf /var/lib/apt/lists/*
+COPY --from=node-build /usr/local/bin/node /usr/local/bin/node
+WORKDIR /app/ai-engine
+COPY ai-engine/requirements.cloud.txt ai-engine/requirements.lock.txt ./
+RUN pip install --no-cache-dir --timeout 120 --retries 5 -r requirements.cloud.txt -c requirements.lock.txt
+COPY ai-engine/app ./app
+COPY --from=node-build /app/server /app/server
+COPY deploy/start_render.py /app/start_render.py
+ENV PYTHONUNBUFFERED=1 NODE_ENV=production NODE_OPTIONS=--max-old-space-size=160 \
+    PYTHON_URI=http://127.0.0.1:8000 EMBEDDING_PROVIDER=gemini \
+    EMBEDDING_MODEL=gemini-embedding-001 LEXICAL_STORAGE=mongo FILE_STORAGE=mongo \
+    PINECONE_INDEX_NAME=docubrain-cloud PUBLIC_DEMO_MODE=true PORT=10000
+EXPOSE 10000
+CMD ["python", "/app/start_render.py"]

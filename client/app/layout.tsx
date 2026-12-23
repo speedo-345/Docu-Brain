@@ -1,10 +1,6 @@
 import type { Metadata, Viewport } from 'next'
-import { Geist, Geist_Mono } from 'next/font/google'
-import { Analytics } from '@vercel/analytics/next'
+import AppAnalytics from '@/components/AppAnalytics'
 import './globals.css'
-
-const _geist = Geist({ subsets: ["latin"] });
-const _geistMono = Geist_Mono({ subsets: ["latin"] });
 
 export const viewport: Viewport = {
   width: 'device-width',
@@ -42,9 +38,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="dark">
-      <body className="font-sans antialiased bg-gradient-to-br from-background via-background-secondary to-background min-h-screen">
+      <body className="font-sans antialiased bg-background text-foreground min-h-screen">
         {children}
-        <Analytics />
+        <AppAnalytics />
       </body>
     </html>
   )

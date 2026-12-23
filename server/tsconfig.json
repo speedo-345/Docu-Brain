@@ -1,14 +1,11 @@
 {
   "compilerOptions": {
-    "baseUrl": ".", 
-    "paths": {
-      "@/*": ["./src/*"] 
-    },
-    "module": "esnext", // Change from commonjs to esnext for Next.js
-    "moduleResolution": "bundler", // Better for modern Next.js
-    "jsx": "preserve", // Required for Next.js
-    "lib": ["dom", "dom.iterable", "esnext"]
+    "target": "ES2022",
+    "module": "Node16",
+    "rootDir": "src",
+    "outDir": "dist",
+    "esModuleInterop": true,
+    "skipLibCheck": true
   },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules"]
+  "include": ["src/**/*.ts"]
 }

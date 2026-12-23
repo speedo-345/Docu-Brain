@@ -20,7 +20,7 @@ class Config:
 
     # ── Gemini (cloud API — recommended) ──
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     
     PINECONE_API_KEY= os.getenv("PINECONE_API_KEY")
     
@@ -34,16 +34,28 @@ class Config:
     NEO4J_USERNAME = os.getenv("NEO4J_USERNAME", "neo4j")
     NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD")
 
-    EMBEDDING_MODEL = "all-MiniLM-L6-v2"
-    EMBEDDING_DIMENSION = 384
+    EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "local")
+    EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "gemini-embedding-001" if EMBEDDING_PROVIDER == "gemini" else "all-MiniLM-L6-v2")
+    EMBEDDING_DIMENSION = 768 if EMBEDDING_PROVIDER == "gemini" else 384
+    LEXICAL_STORAGE = os.getenv("LEXICAL_STORAGE", "sqlite")
+    MONGO_URI = os.getenv("MONGO_URI", "")
+    # Conservative limits for the single-worker demo deployment.
+    MAX_INDEXING_JOBS = 4  # One running job and up to three waiting jobs.
+    MAX_PDF_BYTES = (4 if EMBEDDING_PROVIDER == "gemini" else 10) * 1024 * 1024
+    MAX_PDF_PAGES = 200 if EMBEDDING_PROVIDER == "gemini" else 500
+    MAX_PDF_TEXT_CHARS = 250_000 if EMBEDDING_PROVIDER == "gemini" else 1_000_000
+    MAX_PDF_CHUNKS = 1_000 if EMBEDDING_PROVIDER == "gemini" else 4_000
+    EMBEDDING_GROUP_SIZE = 128
+    EMBEDDING_BATCH_SIZE = 32
     
     CHUNK_SIZE = 1500
     CHUNK_OVERLAP = 300
 
-    # Relevance threshold — search results below this score are considered
-    # irrelevant. If ALL results fall below this, the LLM answers from
-    # general knowledge instead of saying "info not available".
+    # Keep only excerpts above this raw similarity score.
     RELEVANCE_THRESHOLD = 0.15
+    LEXICAL_DB_PATH = os.getenv("LEXICAL_DB_PATH", ".cache/lexical.sqlite3")
+    RAG_HYBRID_ENABLED = os.getenv("RAG_HYBRID_ENABLED", "true").lower() == "true"
+    RAG_DECOMPOSITION_ENABLED = os.getenv("RAG_DECOMPOSITION_ENABLED", "true").lower() == "true"
 
     DOCLING_EXPORT_TYPE="markdown"
 

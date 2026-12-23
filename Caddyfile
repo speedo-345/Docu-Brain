@@ -1,0 +1,14 @@
+{$SITE_ADDRESS} {
+	# Keep the access check ahead of Caddy's proxy handlers.
+	route {
+		@uninvited not remote_ip {$REVIEWER_NETWORKS}
+		respond @uninvited 403
+
+		handle /api/* {
+			reverse_proxy server:5000
+		}
+		handle {
+			reverse_proxy client:3000
+		}
+	}
+}
