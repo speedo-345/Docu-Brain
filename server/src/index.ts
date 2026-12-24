@@ -11,6 +11,7 @@ import Document from './models/Document';
 import { Server } from 'node:http';
 import axios from 'axios';
 import { logFailure, traceRequest } from './middleware/requestTrace';
+import { startupDiagnostic } from './services/startupDiagnostics';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -74,13 +75,21 @@ app.use((error: Error, _req: Request, res: Response, next: NextFunction) => {
 export async function start() {
     const { MONGO_URI, JWT_SECRET, PYTHON_URI, PORT = '5000' } = process.env;
     if (!MONGO_URI || !JWT_SECRET || !PYTHON_URI) {
+        const missing = ['MONGO_URI', 'JWT_SECRET', 'PYTHON_URI'].filter(key => !process.env[key]);
+        console.error(JSON.stringify({ level: 'error', event: 'startup_failed', stage: 'configuration', missing }));
         throw new Error('Set MONGO_URI, JWT_SECRET and PYTHON_URI.');
     }
-    await mongoose.connect(MONGO_URI);
+    try {
+        await mongoose.connect(MONGO_URI);
+    } catch (error) {
+        console.error(JSON.stringify(startupDiagnostic('mongo_connect', error)));
+        throw error;
+    }
     try {
         // Compose runs one Express process. Processing rows left at startup belong to that process's previous run.
         await Document.updateMany({ status: 'processing' }, { $set: { status: 'failed' } });
     } catch (error) {
+        console.error(JSON.stringify(startupDiagnostic('mongo_initialize', error)));
         await mongoose.disconnect();
         throw error;
     }
